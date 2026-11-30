@@ -13,3 +13,9 @@ variable "untagged_expiry_days" {
   type        = number
   default     = 365
 }
+
+variable "force_delete" {
+  description = "Lets Terraform destroy the repository while it still holds images. Terraform reads it from state when it destroys, so an apply must record true before the module is removed."
+  type        = bool
+  default     = false
+}

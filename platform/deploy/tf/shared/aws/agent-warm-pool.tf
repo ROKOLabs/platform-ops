@@ -22,6 +22,26 @@
 locals {
   agent_node_pool_name = "agents"
 
+  # Session VMs (Chorus CR-987). The runtime class is the one EKS Auto Mode
+  # ships for Nitro Sandboxes. The NodePool is unchanged: the RuntimeClass's
+  # own scheduling rules make Auto Mode launch a node that can run it.
+  agent_runtime_class = var.agent_vm_isolation ? "isolated-sandbox" : ""
+
+  # Nitro caps each sandbox at 100 Mbps and 1500 packets a second of network,
+  # and at 400 Mbps and 1500 operations a second of scratch disk, unless the
+  # pod says otherwise. Bandwidth and packet rate are separate limits, so both
+  # rise together. The disk values match the node's own volume, which every
+  # sandbox on the node shares: the `default` NodeClass gives it 125 MiB/s
+  # and 3000 IOPS.
+  agent_sandbox_annotations = {
+    "sandbox.amazonaws.com/ingress-bandwidth"          = "1G"
+    "sandbox.amazonaws.com/egress-bandwidth"           = "1G"
+    "sandbox.amazonaws.com/ingress-packets-per-second" = "15000"
+    "sandbox.amazonaws.com/egress-packets-per-second"  = "15000"
+    "sandbox.amazonaws.com/overlay-disk-bandwidth"     = "1000M"
+    "sandbox.amazonaws.com/overlay-disk-iops"          = "3000"
+  }
+
   agent_node_pool_values = {
     name        = local.agent_node_pool_name
     idleTimeout = var.agent_node_idle_timeout
@@ -33,10 +53,14 @@ locals {
   }
 
   # Merged into the API's chart values in main.tf.
-  agent_warm_pool_chart_values = {
-    nodePool = local.agent_node_pool_name
-    warmPool = { enabled = true }
-  }
+  agent_warm_pool_chart_values = merge(
+    {
+      nodePool = local.agent_node_pool_name
+      warmPool = { enabled = true }
+    },
+    var.agent_vm_isolation ? { runtimeClassName = local.agent_runtime_class } : {},
+    var.agent_vm_isolation ? { podAnnotations = local.agent_sandbox_annotations } : {},
+  )
 }
 
 resource "helm_release" "agent_node_pool" {

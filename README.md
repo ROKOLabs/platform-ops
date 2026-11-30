@@ -87,7 +87,7 @@ local, which is why it is separate.
 
 ```hcl
 module "tf_backend" {
-  source      = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws/tf-backend?ref=1.6.4"
+  source      = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws/tf-backend?ref=1.6.5"
   bucket_name = "acme-prod-tfstate"
 }
 ```
@@ -243,8 +243,13 @@ terraform output tickets_identity_principal_id
 ```
 
 The administrator adds that identity to the Azure DevOps organization and
-grants its project and work-item permissions. Azure DevOps returns no secret.
-The API uses the client ID that Terraform already put in its Helm values.
+grants its project, work-item and wiki permissions. Azure DevOps returns no
+secret. The API uses the client ID that Terraform already put in its Helm
+values. A project's Azure DevOps connection can use this identity only while an
+operator turns on Azure DevOps cloud identity in Settings, Deployment, Features.
+It starts off, and an upgrade turns it on when a connection already uses the
+identity. The identity publishes work items and wiki pages. Repositories still
+need a personal access token.
 
 ## Telemetry
 
@@ -358,7 +363,7 @@ sequenceDiagram
 
 - The chart side of the warm pool (the placeholders, the ScaledObject and the
   pre-pull DaemonSet) is in platform 0.0.24 and later. `platform_version` in
-  each module's `version.tf` pins the chart, so a deployment at `?ref=1.6.4`
+  each module's `version.tf` pins the chart, so a deployment at `?ref=1.6.5`
   or later gets both halves. An older chart ignores `api.agents.warmPool`:
   the pool and KEDA exist, agent Jobs land on the pool, and no placeholder
   renders.
@@ -375,6 +380,37 @@ sequenceDiagram
 - The AKS add-on version is confirmed on the first NAP apply: the warm pool's
   fallback needs KEDA 2.17 or later. An older add-on means a `helm_release`
   of `kedacore/keda` in its place.
+
+### Session VMs on AWS
+
+On AWS each agent Job runs in its own VM with its own kernel, through AWS
+Nitro Sandboxes. The session's Docker daemon needs a privileged container, and
+in the VM that privilege reaches only the session's own guest, never the node
+or the other sessions on it. `agent_vm_isolation` turns it on, and it is off
+by default in this release.
+
+| Setting | `agent_vm_isolation = true` | `agent_vm_isolation = false` |
+| --- | --- | --- |
+| Session pod `runtimeClassName` | `isolated-sandbox` | None (the node's runc) |
+| Admission policy `roko-agent-runtime-class` | Refuses a privileged pod in `agents` without the runtime class | Not created |
+| `kubernetes_version` | 1.36 or later, or the plan fails | Any |
+| Session pod network limit | 1 Gbps and 15000 packets a second, each way | None |
+| Session pod scratch disk limit | 1000 Mbps (125 MB/s) and 3000 operations a second | None |
+
+- The `agents` NodePool does not change. On an instance type with two
+  threads per core, Nitro never runs two sandboxes on one core at the same
+  time, so a busy node runs about half its vCPUs of sandbox work.
+- Nitro reports a sandbox's disk use as zero, so Kubernetes never evicts a
+  session for disk. A session that fills its disk gets "no space left on
+  device" errors inside the VM.
+- Nitro's own limits are 100 Mbps and 1500 disk operations a second for each
+  sandbox, which slows image pulls and package installs. The module raises
+  them through `sandbox.amazonaws.com/*` annotations on the session pods. The
+  disk limit equals the node volume of the `default` NodeClass, which the
+  sessions on a node share.
+- Azure session pods run on the node's runc in this release.
+- Before it sets `agent_vm_isolation = true`, a deployment on 1.35 or earlier
+  upgrades `kubernetes_version` one minor version per apply.
 
 ## Day two
 
@@ -421,7 +457,7 @@ such a deployment also sets `restrict_origin_to_cloudflare = false`.
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.4"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.5"
 
   name         = "acme-prod"
   region       = "us-east-1"
@@ -449,7 +485,7 @@ module "roko" {
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.4"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.5"
 
   name         = "acme-prod"
   region       = "us-east-1"
@@ -469,7 +505,7 @@ A deployment migrating off hand-written Terraform states the names it already ha
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.4"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.5"
 
   name         = "rokolabs-dev"
   region       = "us-east-1"
@@ -501,7 +537,7 @@ The only supported override of the version constant. It changes the images, neve
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.4"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.5"
 
   name         = "rokolabs-dev"
   region       = "us-east-1"
@@ -558,7 +594,7 @@ that fail the backend's three-minute pod health check need a retry.
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.4"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.5"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -651,7 +687,7 @@ Two rules keep this safe:
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.4"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.5"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -684,7 +720,7 @@ the subnet, `roles_granted_by_client` moves the grant to the client; see
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.4"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.5"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -781,6 +817,7 @@ Every name defaults to one derived from `name`, which is what a new deployment w
 | `agent_checkpoint_prefix` | string | `sessions` | Key prefix session checkpoints are written under. Must match roko-api's `CHECKPOINT_PREFIX` (`sessions`). Both IAM grants are scoped to it. |
 | `agent_checkpoint_expiration_days` | number | `30` | Backstop expiry for checkpoint objects the backend's own cleanup missed. |
 | `agent_node_idle_timeout` | string | `30s` | How long an empty node on the agents NodePool stays up, as a Karpenter duration. |
+| `agent_vm_isolation` | bool | `false` | Runs each agent session in its own VM through Nitro Sandboxes. Needs `kubernetes_version` 1.36 or later. See [Session VMs on AWS](#session-vms-on-aws). |
 
 ### Budget and tagging
 
@@ -964,7 +1001,7 @@ To hold a deployment steady at one release, pin to the semver tag:
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.4"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.5"
   # ... rest of the configuration
 }
 ```
@@ -975,7 +1012,7 @@ To roll back to an earlier release, change the `ref` to that semver and apply ag
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.4"  # rolled back
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.5"  # rolled back
   # ... rest of the configuration
 }
 
