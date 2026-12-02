@@ -243,6 +243,27 @@ resource "azurerm_key_vault_secret" "root_token" {
   depends_on = [module.keyvault]
 }
 
+# The license the cluster presents to the registry gateway on every image pull.
+# The chart's ExternalSecret extracts DEPLOYMENT_ID and LICENSE_KEY out of this
+# JSON and renders the dockerconfigjson pull Secret from them, so the shape is
+# part of the contract.
+#
+# Rotating the license means writing a new version of this secret. External
+# Secrets picks it up within its refresh interval, and no pod restarts.
+resource "azurerm_key_vault_secret" "registry_license" {
+  count = var.license == null ? 0 : 1
+
+  name         = "registry-license"
+  key_vault_id = module.keyvault.vault_id
+  value = jsonencode({
+    DEPLOYMENT_ID = var.license.deployment_id
+    LICENSE_KEY   = var.license.key
+  })
+
+  # Same reason as the database URL: the grant must exist and have propagated.
+  depends_on = [module.keyvault]
+}
+
 # ── In-cluster baseline ──────────────────────────────────────────────────────
 
 module "cluster_config" {
@@ -385,6 +406,22 @@ locals {
   # alone. The built-in IdP reads the forwarded protocol only when this is above
   # 0. At 0 it publishes http endpoints and every sign-in through it fails.
   trusted_proxy_hops = var.restrict_origin_to_cloudflare ? 2 : 1
+
+  # The pull secret, in the shape every pod spec and the agent ServiceAccount
+  # take. One name covers both namespaces: the `service` copy serves the API and
+  # web pods, the `agents` copy the pre-pull DaemonSet and the session Jobs.
+  # Empty renders no imagePullSecrets at all.
+  #
+  # With a license, the chart creates and owns the Secret under the name below;
+  # without one, the name points at a Secret somebody else delivers.
+  chart_pull_secret_name = "roko-registry-pull"
+  pull_secret_name       = var.license != null ? local.chart_pull_secret_name : var.image_pull_secret_name
+  image_pull_secrets     = local.pull_secret_name == "" ? [] : [{ name = local.pull_secret_name }]
+
+  # The registry host the pull credential belongs to. A Docker config entry is
+  # keyed by host, so it comes from `image_registry` rather than a second input
+  # that could disagree with it.
+  registry_host = split("/", var.image_registry)[0]
 }
 
 locals {
@@ -394,6 +431,8 @@ locals {
         repository = "${var.image_registry}/${var.image_names.api}"
         tag        = local.image_tag
       }
+
+      imagePullSecrets = local.image_pull_secrets
 
       hostingProvider  = "azure"
       publicUrl        = "https://${var.ingress_host}"
@@ -443,10 +482,17 @@ locals {
       secretEncryption = { secretName = azurerm_key_vault_secret.secret_encryption.name }
       rootToken        = { secretName = azurerm_key_vault_secret.root_token.name }
 
+      license = {
+        secretName     = var.license == null ? "" : azurerm_key_vault_secret.registry_license[0].name
+        registry       = local.registry_host
+        pullSecretName = local.chart_pull_secret_name
+      }
+
       agents = merge(
         {
           image            = "${var.image_registry}/${var.image_names.agent}:${local.image_tag}"
           checkpointBucket = module.storage.checkpoints_container_name
+          imagePullSecrets = local.image_pull_secrets
 
           # A fixed pool cannot place a pod larger than its nodes, so
           # per-project agent sizing stays off until NAP owns placement.
@@ -476,6 +522,8 @@ locals {
         repository = "${var.image_registry}/${var.image_names.web}"
         tag        = local.image_tag
       }
+
+      imagePullSecrets = local.image_pull_secrets
     }
 
     ingress = {

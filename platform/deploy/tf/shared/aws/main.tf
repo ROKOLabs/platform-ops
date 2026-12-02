@@ -255,6 +255,30 @@ resource "aws_secretsmanager_secret_version" "root_token" {
   secret_string = jsonencode({ ROOT_TOKEN = random_password.root_token.result })
 }
 
+# The license the cluster presents to the registry gateway on every image pull.
+# The chart's ExternalSecret extracts DEPLOYMENT_ID and LICENSE_KEY out of this
+# JSON and renders the dockerconfigjson pull Secret from them, so the shape is
+# part of the contract.
+#
+# Rotating the license means writing a new version here. External Secrets picks
+# it up within its refresh interval, and no pod restarts.
+resource "aws_secretsmanager_secret" "registry_license" {
+  count = var.license == null ? 0 : 1
+
+  name = "${var.name}/registry-license"
+  tags = local.tags
+}
+
+resource "aws_secretsmanager_secret_version" "registry_license" {
+  count = var.license == null ? 0 : 1
+
+  secret_id = aws_secretsmanager_secret.registry_license[0].id
+  secret_string = jsonencode({
+    DEPLOYMENT_ID = var.license.deployment_id
+    LICENSE_KEY   = var.license.key
+  })
+}
+
 # ── Object storage ───────────────────────────────────────────────────────────
 
 resource "aws_s3_bucket" "uploads" {
@@ -738,6 +762,22 @@ locals {
   # alone. The built-in IdP reads the forwarded protocol only when this is above
   # 0. At 0 it publishes http endpoints and every sign-in through it fails.
   trusted_proxy_hops = var.restrict_origin_to_cloudflare ? 2 : 1
+
+  # The pull secret, in the shape every pod spec and the agent ServiceAccount
+  # take. One name covers both namespaces: the `service` copy serves the API and
+  # web pods, the `agents` copy the pre-pull DaemonSet and the session Jobs.
+  # Empty renders no imagePullSecrets at all.
+  #
+  # With a license, the chart creates and owns the Secret under the name below;
+  # without one, the name points at a Secret somebody else delivers.
+  chart_pull_secret_name = "roko-registry-pull"
+  pull_secret_name       = var.license != null ? local.chart_pull_secret_name : var.image_pull_secret_name
+  image_pull_secrets     = local.pull_secret_name == "" ? [] : [{ name = local.pull_secret_name }]
+
+  # The registry host the pull credential belongs to. A Docker config entry is
+  # keyed by host, so it comes from `image_registry` rather than a second input
+  # that could disagree with it.
+  registry_host = split("/", var.image_registry)[0]
 }
 
 locals {
@@ -747,6 +787,8 @@ locals {
         repository = "${var.image_registry}/${var.image_names.api}"
         tag        = local.image_tag
       }
+
+      imagePullSecrets = local.image_pull_secrets
 
       highAvailability = var.high_availability
       aws              = { region = var.region }
@@ -763,10 +805,17 @@ locals {
       secretEncryption = { secretName = var.existing_encryption_secret_name != "" ? var.existing_encryption_secret_name : aws_secretsmanager_secret.secret_encryption[0].name }
       rootToken        = { secretName = aws_secretsmanager_secret.root_token.name }
 
+      license = {
+        secretName     = var.license == null ? "" : aws_secretsmanager_secret.registry_license[0].name
+        registry       = local.registry_host
+        pullSecretName = local.chart_pull_secret_name
+      }
+
       agents = merge(
         {
           image            = "${var.image_registry}/${var.image_names.agent}:${local.image_tag}"
           checkpointBucket = aws_s3_bucket.checkpoints.bucket
+          imagePullSecrets = local.image_pull_secrets
         },
         # The dedicated agent NodePool and the warm pool (agent-warm-pool.tf).
         local.agent_warm_pool_chart_values,
@@ -778,6 +827,8 @@ locals {
         repository = "${var.image_registry}/${var.image_names.web}"
         tag        = local.image_tag
       }
+
+      imagePullSecrets = local.image_pull_secrets
 
       highAvailability = var.high_availability
       aws              = { region = var.region }

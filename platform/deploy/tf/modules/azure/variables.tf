@@ -168,6 +168,37 @@ variable "image_tag" {
   default     = ""
 }
 
+variable "license" {
+  description = "The deployment's Chorus license. Set it to pull the platform images through the Chorus registry gateway: the module writes the pair to Key Vault, the chart has External Secrets render the pull Secret in the `service` and `agents` namespaces, and one apply is enough. null pulls anonymously. The license passes through the Terraform state file, so keep the state encrypted and its readers limited, or use `image_pull_secret_name` and deliver the Secret yourself."
+  type = object({
+    deployment_id = string
+    key           = string
+  })
+  sensitive = true
+  default   = null
+
+  validation {
+    condition     = var.license == null || can(regex("^[A-Za-z0-9._-]{1,128}$", var.license.deployment_id))
+    error_message = "license.deployment_id must be 1 to 128 characters of letters, digits, dot, underscore or hyphen."
+  }
+
+  validation {
+    condition     = var.license == null || length(var.license.key) > 0
+    error_message = "license.key must not be empty."
+  }
+
+  validation {
+    condition     = var.license == null || var.image_pull_secret_name == ""
+    error_message = "Set license or image_pull_secret_name, not both: each names a different owner for the same pull Secret."
+  }
+}
+
+variable "image_pull_secret_name" {
+  description = "Name of a kubernetes.io/dockerconfigjson Secret, already present in the `service` and `agents` namespaces, that the kubelet authenticates image pulls with. Use it when something outside Terraform delivers the pull credential. Empty, with `license` set, has the chart create and own the Secret instead."
+  type        = string
+  default     = ""
+}
+
 variable "chart_values" {
   description = "Chart values merged over the values the module computes. The merge is deep."
   type        = any

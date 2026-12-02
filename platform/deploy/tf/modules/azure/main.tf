@@ -26,6 +26,8 @@ module "implementation" {
   image_registry                        = var.image_registry
   image_names                           = var.image_names
   image_tag                             = var.image_tag
+  license                               = var.license
+  image_pull_secret_name                = var.image_pull_secret_name
   chart_values                          = var.chart_values
   uploads_container_name                = var.uploads_container_name
   checkpoints_container_name            = var.checkpoints_container_name

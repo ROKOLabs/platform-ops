@@ -60,6 +60,9 @@ locals {
     },
     var.agent_vm_isolation ? { runtimeClassName = local.agent_runtime_class } : {},
     var.agent_vm_isolation ? { podAnnotations = local.agent_sandbox_annotations } : {},
+    # A sandbox reports no disk use to the kubelet, so the session host
+    # reports its own full disk.
+    var.agent_vm_isolation ? { fullDiskRestart = true } : {},
   )
 }
 

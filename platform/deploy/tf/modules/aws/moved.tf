@@ -235,3 +235,11 @@ moved {
   from = tls_self_signed_cert.origin
   to   = module.implementation.tls_self_signed_cert.origin
 }
+moved {
+  from = aws_secretsmanager_secret.registry_license
+  to   = module.implementation.aws_secretsmanager_secret.registry_license
+}
+moved {
+  from = aws_secretsmanager_secret_version.registry_license
+  to   = module.implementation.aws_secretsmanager_secret_version.registry_license
+}

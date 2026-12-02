@@ -91,3 +91,7 @@ moved {
   from = tls_self_signed_cert.origin
   to   = module.implementation.tls_self_signed_cert.origin
 }
+moved {
+  from = azurerm_key_vault_secret.registry_license
+  to   = module.implementation.azurerm_key_vault_secret.registry_license
+}
