@@ -1,9 +1,9 @@
 {
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-    "README.md": "a60512abd6b7347ef3eb92d1fce3bb45f2d6c97fb4d6dfaae3c5fddf245cb6ee",
-    "platform/deploy/tf/examples/aws/main.tf": "4146156204124cf71a65bae361a3f8b25fec2f363248f349d56ea98126b88cd8",
-    "platform/deploy/tf/examples/azure/main.tf": "f392a247e7b504c28dabb9b730cc5d5aaf60f87f7b36bb95c5fe0e7f03616389",
+    "README.md": "2b4adda1d693b0193c02d5ac181d29e4001f6ea927f8bbdbfb1c56c098bdd66e",
+    "platform/deploy/tf/examples/aws/main.tf": "5ce366af455a86b684f87b788276beaedbcc21f0843fa6a66585f6f2cb72c5eb",
+    "platform/deploy/tf/examples/azure/main.tf": "1cabdbc17b39b610dfaf61173127ec5a4aee9af20d5dd8ecbc578838bda07694",
     "platform/deploy/tf/modules/agent-node-pool/Chart.yaml": "bc2fe13ca477d39f866745fe6ea3bc1a960852c4f95964f41a10c12b3cfeb58e",
     "platform/deploy/tf/modules/agent-node-pool/templates/aksnodeclass.yaml": "8469daa2ec143ab9ed030849283ef5827afb07a0a93721b587b08b2b509de2d2",
     "platform/deploy/tf/modules/agent-node-pool/templates/nodepool.yaml": "b1eee205997687c3fb662318847ae856213a96b4c6b3ea0b525e343cf447e888",
@@ -129,7 +129,7 @@
     "platform/deploy/tf/shared/aws/tf-backend/variables.tf": "fa26e5e6617006cae3059ecc8d4b5d76deb805c40ac9cabd884359bfa5b78ac1",
     "platform/deploy/tf/shared/aws/tf-backend/versions.tf": "34d90e8b69032355e4636f6b0e340db35abaa65ca44710a6f354ed7883869af1",
     "platform/deploy/tf/shared/aws/variables.tf": "ca888cf34ecd7ce7ba03667dfa697cacfb1ace3fa325dc114ecb0748b607c381",
-    "platform/deploy/tf/shared/aws/version.tf": "ba222f470f1bfd60086b5fd46c778de571bbb3904fafabe8e3c694eee4b2b685",
+    "platform/deploy/tf/shared/aws/version.tf": "90c5971b52570a8b3cd4ca0ba835a260b2394da1858a70bade75954933241de2",
     "platform/deploy/tf/shared/aws/versions.tf": "39f468940a3cc05999b0f85615e30b872f9def8ab8a95b8429029666d3ed7e74",
     "platform/deploy/tf/shared/azure/acr/main.tf": "b9894d2147a781e20cab4b54c6141ce8183b90415f71c041c60a2ff79596f8a5",
     "platform/deploy/tf/shared/azure/acr/outputs.tf": "68dcd88710692f0e87b24247f49fa8cf727f95a29d0e227cbcf1ee261208ce5b",
@@ -164,7 +164,7 @@
     "platform/deploy/tf/shared/azure/storage/versions.tf": "32b11ba41b73a6eb8bb1bca8f161a62c86483050fdfd499f4f2e45af264134cc",
     "platform/deploy/tf/shared/azure/telemetry.tf": "abf747d5073c00259b366b760aef72a83dd93c56afc0166ff006e716ef8d4de5",
     "platform/deploy/tf/shared/azure/variables.tf": "6697052cbc5cb9b1d84cbb18a26b992e4854e3c5a9783b9d15dbfaad6413ac77",
-    "platform/deploy/tf/shared/azure/version.tf": "ba222f470f1bfd60086b5fd46c778de571bbb3904fafabe8e3c694eee4b2b685",
+    "platform/deploy/tf/shared/azure/version.tf": "90c5971b52570a8b3cd4ca0ba835a260b2394da1858a70bade75954933241de2",
     "platform/deploy/tf/shared/azure/versions.tf": "c990ddc8967f551fc5fa5e96b798e43e4c96f8db6113296b512e1339228e6e73",
     "platform/deploy/tf/shared/azure/vnet/main.tf": "ae374a87078cf039475d83c58bb278f6575d60dc4e5d779ffc4c4c8d38499aa7",
     "platform/deploy/tf/shared/azure/vnet/outputs.tf": "7a063d32be6d5c227f69a81079bf20a98ebd7930fa1f57476bf15a0d294a2b67",
@@ -179,5 +179,5 @@
     "platform/deploy/tf/shared/telemetry/variables.tf": "ab82fa19fbed9939ce763e6efe9fa819ebd8eee71dd8df286512b79ab36167b6",
     "platform/deploy/tf/shared/telemetry/versions.tf": "f942b24334f7bbbbc0beda9ccd14ae05e4ed188cb9a768a55a32ca7d5396b380"
   },
-  "version": "1.6.15"
+  "version": "1.6.16"
 }
