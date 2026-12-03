@@ -262,8 +262,11 @@ resource "aws_secretsmanager_secret_version" "root_token" {
 #
 # Rotating the license means writing a new version here. External Secrets picks
 # it up within its refresh interval, and no pod restarts.
+#
+# With `license_from_api` Terraform creates the secret and never a version: the
+# API writes the value, so the license stays out of the state file.
 resource "aws_secretsmanager_secret" "registry_license" {
-  count = var.license == null ? 0 : 1
+  count = local.license_secret_managed ? 1 : 0
 
   name = "${var.name}/registry-license"
   tags = local.tags
@@ -515,6 +518,25 @@ data "aws_iam_policy_document" "api_bedrock" {
     actions   = ["bedrock-mantle:CallWithBearerToken"]
     resources = ["*"]
   }
+}
+
+# Write only. The API holds the license already, so it has no reason to read
+# the secret back, and External Secrets is the only reader.
+data "aws_iam_policy_document" "api_registry_license" {
+  count = var.license_from_api == null ? 0 : 1
+
+  statement {
+    actions   = ["secretsmanager:PutSecretValue"]
+    resources = [aws_secretsmanager_secret.registry_license[0].arn]
+  }
+}
+
+resource "aws_iam_role_policy" "api_registry_license" {
+  count = var.license_from_api == null ? 0 : 1
+
+  name   = "registry-license-write"
+  role   = aws_iam_role.api.id
+  policy = data.aws_iam_policy_document.api_registry_license[0].json
 }
 
 resource "aws_iam_role_policy" "api_bedrock" {
@@ -770,14 +792,20 @@ locals {
   #
   # With a license, the chart creates and owns the Secret under the name below;
   # without one, the name points at a Secret somebody else delivers.
+  license_secret_managed = var.license != null || var.license_from_api != null
   chart_pull_secret_name = "roko-registry-pull"
-  pull_secret_name       = var.license != null ? local.chart_pull_secret_name : var.image_pull_secret_name
+  pull_secret_name       = local.license_secret_managed ? local.chart_pull_secret_name : var.image_pull_secret_name
   image_pull_secrets     = local.pull_secret_name == "" ? [] : [{ name = local.pull_secret_name }]
 
   # The registry host the pull credential belongs to. A Docker config entry is
   # keyed by host, so it comes from `image_registry` rather than a second input
   # that could disagree with it.
   registry_host = split("/", var.image_registry)[0]
+
+  # With `license_from_api` the credential is for the gateway whatever
+  # `image_registry` says. A license filed under Docker Hub's host would be sent
+  # to Docker Hub, which refuses it, and the pull would fail.
+  license_registry_host = var.license_from_api != null ? var.license_from_api.registry_host : local.registry_host
 }
 
 locals {
@@ -806,9 +834,11 @@ locals {
       rootToken        = { secretName = aws_secretsmanager_secret.root_token.name }
 
       license = {
-        secretName     = var.license == null ? "" : aws_secretsmanager_secret.registry_license[0].name
-        registry       = local.registry_host
+        secretName     = local.license_secret_managed ? aws_secretsmanager_secret.registry_license[0].name : ""
+        registry       = local.license_registry_host
         pullSecretName = local.chart_pull_secret_name
+        fromApi        = var.license_from_api != null
+        deploymentId   = var.license_from_api != null ? var.license_from_api.deployment_id : ""
       }
 
       agents = merge(

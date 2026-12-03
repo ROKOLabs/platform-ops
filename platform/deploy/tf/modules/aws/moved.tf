@@ -56,6 +56,10 @@ moved {
   to   = module.implementation.aws_iam_role_policy.api_checkpoints
 }
 moved {
+  from = aws_iam_role_policy.api_registry_license
+  to   = module.implementation.aws_iam_role_policy.api_registry_license
+}
+moved {
   from = aws_iam_role_policy.api_uploads
   to   = module.implementation.aws_iam_role_policy.api_uploads
 }

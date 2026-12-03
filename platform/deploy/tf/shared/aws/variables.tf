@@ -209,6 +209,25 @@ variable "license" {
   }
 }
 
+variable "license_from_api" {
+  description = "Let the API deliver the license to the cluster. The module creates the license secret in Secrets Manager with no value and lets the API write it. The API then writes the license it already holds, External Secrets renders the pull Secret for `registry_host`, and the license never reaches the state file. Pulls from `image_registry` stay as they are until you point it at `registry_host`, which is safe once the pull Secret exists. `deployment_id` is the id Chorus issued with the license."
+  type = object({
+    deployment_id = string
+    registry_host = optional(string, "registry.buildwithchorus.com")
+  })
+  default = null
+
+  validation {
+    condition     = var.license_from_api == null || can(regex("^[A-Za-z0-9._-]{1,128}$", var.license_from_api.deployment_id))
+    error_message = "license_from_api.deployment_id must be 1 to 128 characters of letters, digits, dot, underscore or hyphen."
+  }
+
+  validation {
+    condition     = var.license_from_api == null || (var.license == null && var.image_pull_secret_name == "")
+    error_message = "Set one of license, license_from_api and image_pull_secret_name: each names a different owner for the same pull Secret."
+  }
+}
+
 variable "image_pull_secret_name" {
   description = "Name of a kubernetes.io/dockerconfigjson Secret, already present in the `service` and `agents` namespaces, that the kubelet authenticates image pulls with. Use it when something outside Terraform delivers the pull credential. Empty, with `license` set, has the chart create and own the Secret instead."
   type        = string
