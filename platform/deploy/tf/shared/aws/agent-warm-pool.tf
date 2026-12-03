@@ -63,6 +63,10 @@ locals {
     # A sandbox reports no disk use to the kubelet, so the session host
     # reports its own full disk.
     var.agent_vm_isolation ? { fullDiskRestart = true } : {},
+    # In its own VM the session runs rootless Podman as the image's `node`
+    # user, so only the init container that raises the guest's user namespace
+    # limit is privileged. Without the VM it keeps its privileged Docker daemon.
+    var.agent_vm_isolation ? { containerEngine = "podman" } : {},
   )
 }
 

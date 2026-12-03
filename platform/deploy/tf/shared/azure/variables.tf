@@ -321,6 +321,17 @@ variable "extra_secrets_officer_object_ids" {
   default     = []
 }
 
+variable "agent_vm_isolation" {
+  description = "Run each agent session pod in its own VM through AKS Pod Sandboxing (runtime class `kata-vm-isolation`), with rootless Podman as the session's container engine in a container without `privileged`. The agents nodes then run Azure Linux with the Kata runtime, and the Podman store is 6 GiB of memory added to each session pod. With NAP and `agent_node_class_name` left at `default`, the module creates the AKSNodeClass `agents`. Before the subnet grant, the fixed `agents` pool is replaced. Needs Kubernetes 1.32 or later. False runs session pods on the node's runc with a privileged Docker daemon (Chorus CR-987)."
+  type        = bool
+  default     = true
+
+  validation {
+    condition     = !var.agent_vm_isolation || tonumber(split(".", var.kubernetes_version)[1]) >= 32
+    error_message = "agent_vm_isolation needs kubernetes_version 1.32 or later, the first version node auto-provisioning runs AKS Pod Sandboxing on. Upgrade, or set agent_vm_isolation = false."
+  }
+}
+
 variable "agent_node_idle_timeout" {
   description = "How long an empty node on the agents NodePool stays up before node auto-provisioning removes it, as a Karpenter duration (`consolidateAfter`). NAP shape only."
   type        = string
@@ -333,7 +344,7 @@ variable "agent_node_idle_timeout" {
 }
 
 variable "agent_node_class_name" {
-  description = "The AKSNodeClass the agents NodePool provisions from. Node auto-provisioning creates `default`. NAP shape only."
+  description = "The AKSNodeClass the agents NodePool provisions from. Node auto-provisioning creates `default`. With `agent_vm_isolation` on, `default` makes the module create and use the class `agents`, and any other name must be a class that sets `imageFamily: AzureLinux` and `workloadRuntime: KataVmIsolation`. NAP shape only."
   type        = string
   default     = "default"
 }

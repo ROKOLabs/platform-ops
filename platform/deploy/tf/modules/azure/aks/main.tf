@@ -107,16 +107,22 @@ resource "azurerm_kubernetes_cluster" "this" {
 # Before the subnet grant there is no NAP, so agent Jobs keep the fixed user
 # pool they had before NAP: one three-CPU, 8Gi agent per D4s_v5 node, reserved
 # by the taint for Jobs that opt in through the chart's agents.nodePool value.
-# The sizing is fixed because this shape is transitional.
+# The sizing is fixed because this shape is transitional. The composed module
+# picks the size, OS and runtime (agent-warm-pool.tf).
 resource "azurerm_kubernetes_cluster_node_pool" "agents" {
   count = local.nap ? 0 : 1
 
   name                  = "agents"
   kubernetes_cluster_id = azurerm_kubernetes_cluster.this.id
   orchestrator_version  = var.kubernetes_version
-  vm_size               = "Standard_D4s_v5"
+  vm_size               = var.agents_pool.vm_size
+  os_sku                = var.agents_pool.os_sku
+  workload_runtime      = var.agents_pool.workload_runtime
   vnet_subnet_id        = var.aks_subnet_id
   mode                  = "User"
+  # The provider changes vm_size by rotating the nodes through a pool of this
+  # name, and refuses the change without one.
+  temporary_name_for_rotation = "agentstmp"
 
   auto_scaling_enabled = true
   node_count           = 1

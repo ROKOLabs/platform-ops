@@ -281,9 +281,9 @@ variable "agent_checkpoint_expiration_days" {
 }
 
 variable "agent_vm_isolation" {
-  description = "Run each agent session pod in its own VM through AWS Nitro Sandboxes (runtime class `isolated-sandbox`), so the session's privileged Docker daemon is root in that VM rather than on a node shared with other sessions. Needs Kubernetes 1.36 or later. The agents NodePool does not change. False runs session pods on the node's runc. Off by default while dev proves it (Chorus CR-987)."
+  description = "Run each agent session pod in its own VM through AWS Nitro Sandboxes (runtime class `isolated-sandbox`), with rootless Podman as the session's container engine in a container without `privileged`. Needs Kubernetes 1.36 or later. The agents NodePool does not change. False runs session pods on the node's runc with a privileged Docker daemon, for a region or Kubernetes version that cannot run Nitro Sandboxes (Chorus CR-987)."
   type        = bool
-  default     = false
+  default     = true
 
   validation {
     condition     = !var.agent_vm_isolation || tonumber(split(".", var.kubernetes_version)[1]) >= 36

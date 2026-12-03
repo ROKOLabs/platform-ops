@@ -24,6 +24,15 @@ nodeClassRef:
   kind: NodeClass
   name: default
 
+# Azure only (Chorus CR-987). With create, the chart also renders the
+# AKSNodeClass that nodeClassRef names, with the Kata runtime on its nodes.
+# AKS Pod Sandboxing runs only on Azure Linux, and node auto-provisioning then
+# picks only VM sizes that can run a nested VM.
+aksNodeClass:
+  create: false
+  imageFamily: AzureLinux
+  workloadRuntime: KataVmIsolation
+
 architectures: [amd64]
 
 # On-demand only: a spot interruption kills a running agent and loses up to

@@ -64,6 +64,7 @@ module "aks" {
   aks_subnet_id           = module.vnet.aks_subnet_id
   api_allowed_cidrs       = var.api_allowed_cidrs
   roles_granted_by_client = var.roles_granted_by_client
+  agents_pool             = local.agent_fixed_pool
   zones                   = var.zones
   tags                    = local.tags
 }

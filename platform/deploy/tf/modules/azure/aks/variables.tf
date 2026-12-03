@@ -26,6 +26,15 @@ variable "roles_granted_by_client" {
   type        = set(string)
 }
 
+variable "agents_pool" {
+  description = "VM size, OS and workload runtime of the fixed `agents` pool. The composed module sets them from `agent_vm_isolation`. A null OS or runtime keeps the AKS default."
+  type = object({
+    vm_size          = string
+    os_sku           = string
+    workload_runtime = string
+  })
+}
+
 variable "node_count" {
   type    = number
   default = 2

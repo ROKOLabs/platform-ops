@@ -1,0 +1,9 @@
+{{- if .Values.aksNodeClass.create }}
+apiVersion: karpenter.azure.com/v1beta1
+kind: AKSNodeClass
+metadata:
+  name: {{ .Values.nodeClassRef.name }}
+spec:
+  imageFamily: {{ .Values.aksNodeClass.imageFamily }}
+  workloadRuntime: {{ .Values.aksNodeClass.workloadRuntime }}
+{{- end }}
