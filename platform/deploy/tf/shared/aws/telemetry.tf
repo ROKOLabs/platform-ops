@@ -115,6 +115,8 @@ module "telemetry" {
   protocol        = var.telemetry.protocol
   header_names    = var.telemetry.header_names
 
+  agents_namespace = kubernetes_namespace_v1.agents.metadata[0].name
+
   # The same store the platform chart renders on AWS: no auth block, so ESO
   # reads with its controller's Pod Identity role.
   headers_secret_key = aws_secretsmanager_secret.telemetry_headers[0].name

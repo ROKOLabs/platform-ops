@@ -3,9 +3,11 @@
 #
 #   otel-gateway  Deployment, one replica. Receives OTLP from the platform and
 #                 from otel-node, reads cluster state (k8s_cluster) and Postgres
-#                 statistics, adds pod metadata and `roko.deployment`, and exports
-#                 everything to `endpoint`. It samples traces, and derives
-#                 request metrics from every span before it does.
+#                 statistics, keeps only allowlisted telemetry from agent pods
+#                 (`session-allowlist`), adds pod metadata and
+#                 `roko.deployment`, and exports everything to `endpoint`. It
+#                 samples traces, and derives request metrics from every span
+#                 before it does.
 #   otel-node     DaemonSet. Reads pod and node CPU and memory from the local
 #                 kubelet (kubeletstats) and forwards them to the gateway.
 #
@@ -65,12 +67,14 @@ locals {
     spike_limit_percentage = 25
   }
 
-  # Processor order matters: shed load first, then enrich, then batch. Spans
-  # and logs also lose the attributes in `trimmed_attributes`, and traces are
-  # sampled before they are batched.
-  gateway_processors = ["memory_limiter", "k8sattributes", "resource", "batch"]
-  trace_processors   = ["memory_limiter", "k8sattributes", "resource", "resource/trim", "tail_sampling", "batch"]
-  log_processors     = ["memory_limiter", "k8sattributes", "resource", "resource/trim", "batch"]
+  # Processor order matters: shed load first, then keep only allowlisted
+  # session telemetry, then enrich, then batch. Spans and logs also lose the
+  # attributes in `trimmed_attributes`, and traces are sampled before they are
+  # batched.
+  session_allowlist  = module.session_allowlist.processor_names
+  gateway_processors = concat(["memory_limiter"], local.session_allowlist, ["k8sattributes", "resource", "batch"])
+  trace_processors   = concat(["memory_limiter"], local.session_allowlist, ["k8sattributes", "resource", "resource/trim", "tail_sampling", "batch"])
+  log_processors     = concat(["memory_limiter"], local.session_allowlist, ["k8sattributes", "resource", "resource/trim", "batch"])
 
   # Per-process and per-object identifiers that every span carried and no query
   # reads. Metrics keep them.
@@ -132,7 +136,7 @@ locals {
       var.gateway_extra_receivers,
     )
 
-    processors = {
+    processors = merge(module.session_allowlist.processors, {
       memory_limiter = local.memory_limiter
       batch          = {}
 
@@ -173,7 +177,7 @@ locals {
           { name = "sample", type = "probabilistic", probabilistic = { sampling_percentage = 10 } },
         ]
       }
-    }
+    })
 
     # Request counts and latency from every span, before sampling, so rates
     # stay exact. Published as traces.span.metrics.calls and
@@ -210,7 +214,7 @@ locals {
         }
         "traces/span_metrics" = {
           receivers  = ["otlp"]
-          processors = ["memory_limiter", "resource", "filter/span_metrics"]
+          processors = concat(["memory_limiter"], local.session_allowlist, ["resource", "filter/span_metrics"])
           exporters  = ["span_metrics"]
         }
         logs = {
@@ -373,6 +377,13 @@ locals {
       limits   = { memory = "256Mi" }
     }
   }
+}
+
+# Keeps only allowlisted telemetry from agent session pods.
+module "session_allowlist" {
+  source = "./session-allowlist"
+
+  agents_namespace = var.agents_namespace
 }
 
 resource "kubernetes_namespace_v1" "this" {

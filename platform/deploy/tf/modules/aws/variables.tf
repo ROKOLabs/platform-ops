@@ -171,9 +171,10 @@ variable "image_registry" {
 variable "image_names" {
   description = "Repository name of each image inside `image_registry`. The defaults are what release-platform.yml publishes to Docker Hub; a deployment that builds its own images into ECR names its own repositories here."
   type = object({
-    api   = optional(string, "api")
-    web   = optional(string, "web")
-    agent = optional(string, "agent")
+    api              = optional(string, "api")
+    web              = optional(string, "web")
+    agent            = optional(string, "agent")
+    security_gateway = optional(string, "security-gateway")
   })
   default = {}
 }
@@ -210,21 +211,16 @@ variable "license" {
 }
 
 variable "license_from_api" {
-  description = "Let the API deliver the license to the cluster. The module creates the license secret in Secrets Manager with no value and lets the API write it. The API then writes the license it already holds, External Secrets renders the pull Secret for `registry_host`, and the license never reaches the state file. Pulls from `image_registry` stay as they are until you point it at `registry_host`, which is safe once the pull Secret exists. `deployment_id` is the id Chorus issued with the license."
+  description = "Let the API deliver the license to the cluster. On by default: the module creates the license secret in Secrets Manager with no value and lets the API write it. The API then writes the license it already holds under the deployment id Chorus answers on the status report, External Secrets renders the pull Secret for `registry_host`, and the license never reaches the state file. Pulls from `image_registry` stay as they are. Setting `license` or `image_pull_secret_name` turns this off, because each names another owner for the same pull Secret, and so does null. `deployment_id` overrides the id Chorus answers, and most deployments leave it out."
   type = object({
-    deployment_id = string
+    deployment_id = optional(string, "")
     registry_host = optional(string, "registry.buildwithchorus.com")
   })
-  default = null
+  default = {}
 
   validation {
-    condition     = var.license_from_api == null || can(regex("^[A-Za-z0-9._-]{1,128}$", var.license_from_api.deployment_id))
-    error_message = "license_from_api.deployment_id must be 1 to 128 characters of letters, digits, dot, underscore or hyphen."
-  }
-
-  validation {
-    condition     = var.license_from_api == null || (var.license == null && var.image_pull_secret_name == "")
-    error_message = "Set one of license, license_from_api and image_pull_secret_name: each names a different owner for the same pull Secret."
+    condition     = var.license_from_api == null || can(regex("^[A-Za-z0-9._-]{0,128}$", var.license_from_api.deployment_id))
+    error_message = "license_from_api.deployment_id must be at most 128 characters of letters, digits, dot, underscore or hyphen."
   }
 }
 
@@ -371,6 +367,29 @@ variable "telemetry" {
   }
 }
 
+# ── Security gateway ─────────────────────────────────────────────────────────
+
+variable "security_gateway" {
+  description = "The security gateway that agent sessions reach the internet through. `enabled` installs it with no traffic. `session_proxy` decides which projects' sessions use it: `off`, a comma-separated list of project slugs, or `all`. While it is not `off`, those sessions get the gateway as their proxy, no DNS, and a NetworkPolicy that allows only the gateway, the API and the telemetry collector, so the cluster must enforce NetworkPolicy. `platform_hosts` adds hosts that sessions in a Blocklist or Allowed hosts only project may always reach on ports 80 and 443, beside the model API, the checkpoint storage and the identity endpoints this module adds."
+  type = object({
+    enabled        = optional(bool, false)
+    session_proxy  = optional(string, "off")
+    platform_hosts = optional(list(string), [])
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = can(regex("^(off|all|[a-z0-9][a-z0-9-]*(,[a-z0-9][a-z0-9-]*)*)$", var.security_gateway.session_proxy))
+    error_message = "security_gateway.session_proxy must be \"off\", \"all\", or project slugs separated by commas with no spaces."
+  }
+
+  validation {
+    condition     = var.security_gateway.enabled || var.security_gateway.session_proxy == "off"
+    error_message = "security_gateway.session_proxy needs security_gateway.enabled = true."
+  }
+}
+
 # ── Misc ─────────────────────────────────────────────────────────────────────
 
 variable "external_secrets_chart_version" {
@@ -437,4 +456,10 @@ variable "network_tags" {
   description = "Additional tags for the network and cluster, preserving adopted deployment metadata."
   type        = map(string)
   default     = {}
+}
+
+variable "network_policy_enforcement" {
+  description = "Start the EKS Auto Mode Network Policy Controller so the cluster enforces Kubernetes NetworkPolicy. Pods that no policy selects keep all traffic. The egress gateway needs this to stop sessions from going around it."
+  type        = bool
+  default     = false
 }

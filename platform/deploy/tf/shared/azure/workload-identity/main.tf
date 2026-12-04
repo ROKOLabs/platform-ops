@@ -5,13 +5,15 @@
 # scopes what that identity can do. No keys anywhere; DefaultAzureCredential
 # resolves the token in-pod.
 #
-# Three identities serve three ServiceAccounts, and a fourth serves the
+# Four identities serve three ServiceAccounts, and a fifth serves the
 # telemetry gateway when telemetry is enabled:
 #   - api              → Storage Blob Data Contributor on the storage account
 #                        and Foundry User on the Foundry account
 #                        (used by roko-api and the agent Jobs)
 #   - tickets          → Azure DevOps Boards access granted by an organization
 #                        administrator (used only by roko-api)
+#   - registry-license → write access to the one license secret in the vault,
+#                        granted by the parent module (used only by roko-api)
 #   - external-secrets → Key Vault Secrets User on the vault
 #   - otel-gateway     → Monitoring Reader on the Postgres server
 
@@ -79,6 +81,31 @@ resource "azurerm_federated_identity_credential" "tickets" {
   name                = "${var.name}-tickets"
   resource_group_name = var.resource_group_name
   parent_id           = azurerm_user_assigned_identity.tickets.id
+  audience            = ["api://AzureADTokenExchange"]
+  issuer              = var.oidc_issuer_url
+  subject             = "system:serviceaccount:${var.service_namespace}:${var.api_service_account}"
+}
+
+# --- registry-license: write the license the API delivers --------------------
+#
+# Separate from the API identity for the same reason as tickets: agent Jobs can
+# assume the API identity, and an agent run must not be able to write to the
+# vault. The parent module grants this identity the one secret.
+resource "azurerm_user_assigned_identity" "registry_license" {
+  count = var.license_from_api ? 1 : 0
+
+  name                = "${var.name}-registry-license"
+  location            = var.location
+  resource_group_name = var.resource_group_name
+  tags                = var.tags
+}
+
+resource "azurerm_federated_identity_credential" "registry_license" {
+  count = var.license_from_api ? 1 : 0
+
+  name                = "${var.name}-registry-license"
+  resource_group_name = var.resource_group_name
+  parent_id           = azurerm_user_assigned_identity.registry_license[0].id
   audience            = ["api://AzureADTokenExchange"]
   issuer              = var.oidc_issuer_url
   subject             = "system:serviceaccount:${var.service_namespace}:${var.api_service_account}"

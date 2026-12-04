@@ -164,6 +164,7 @@ module "workload_identity" {
   tags                = local.tags
 
   key_vault_authorization = var.key_vault_authorization
+  license_from_api        = local.license_from_api
 
   telemetry_enabled  = local.telemetry_enabled
   postgres_server_id = module.postgres.server_id
@@ -254,7 +255,7 @@ resource "azurerm_key_vault_secret" "root_token" {
 resource "azurerm_key_vault_secret" "registry_license" {
   count = var.license == null ? 0 : 1
 
-  name         = "registry-license"
+  name         = local.license_secret_name
   key_vault_id = module.keyvault.vault_id
   value = jsonencode({
     DEPLOYMENT_ID = var.license.deployment_id
@@ -263,6 +264,37 @@ resource "azurerm_key_vault_secret" "registry_license" {
 
   # Same reason as the database URL: the grant must exist and have propagated.
   depends_on = [module.keyvault]
+}
+
+# When the API delivers the license, Terraform creates no secret: Key Vault has
+# no secret without a value, so the API's first write creates it and the
+# license stays out of the state file. Terraform only lets the API's license
+# identity write.
+#
+# Under `rbac` the role is scoped to the one secret. Key Vault has no built-in
+# role that writes and cannot read, so the identity can also read and delete
+# that secret, which holds only what the API already has.
+resource "azurerm_role_assignment" "registry_license" {
+  count = local.license_from_api && var.key_vault_authorization == "rbac" && local.manage_grants ? 1 : 0
+
+  scope                            = local.license_secret_scope
+  role_definition_name             = "Key Vault Secrets Officer"
+  principal_id                     = module.workload_identity.registry_license_principal_id
+  principal_type                   = "ServicePrincipal"
+  skip_service_principal_aad_check = true
+}
+
+# An access policy covers the whole vault, so this one holds the single
+# permission the write needs. The identity can set any secret in the vault and
+# read none of them.
+resource "azurerm_key_vault_access_policy" "registry_license" {
+  count = local.license_from_api && var.key_vault_authorization == "access_policy" ? 1 : 0
+
+  key_vault_id = module.keyvault.vault_id
+  tenant_id    = data.azurerm_client_config.current.tenant_id
+  object_id    = module.workload_identity.registry_license_principal_id
+
+  secret_permissions = ["Set"]
 }
 
 # ── In-cluster baseline ──────────────────────────────────────────────────────
@@ -415,14 +447,28 @@ locals {
   #
   # With a license, the chart creates and owns the Secret under the name below;
   # without one, the name points at a Secret somebody else delivers.
+  #
+  # The API delivers the license unless somebody else owns the pull Secret:
+  # Terraform through `license`, or the tenant through `image_pull_secret_name`.
+  # Whether a license is set is no secret, and the mark would otherwise reach
+  # every value derived from this one.
+  license_from_api       = var.license_from_api != null && nonsensitive(var.license == null) && var.image_pull_secret_name == ""
+  license_secret_managed = var.license != null || local.license_from_api
+  license_secret_name    = "registry-license"
+  license_secret_scope   = "${module.keyvault.vault_id}/secrets/${local.license_secret_name}"
   chart_pull_secret_name = "roko-registry-pull"
-  pull_secret_name       = var.license != null ? local.chart_pull_secret_name : var.image_pull_secret_name
+  pull_secret_name       = local.license_secret_managed ? local.chart_pull_secret_name : var.image_pull_secret_name
   image_pull_secrets     = local.pull_secret_name == "" ? [] : [{ name = local.pull_secret_name }]
 
   # The registry host the pull credential belongs to. A Docker config entry is
   # keyed by host, so it comes from `image_registry` rather than a second input
   # that could disagree with it.
   registry_host = split("/", var.image_registry)[0]
+
+  # A license the API delivers is for the gateway whatever `image_registry`
+  # says. A license filed under Docker Hub's host would be sent to Docker Hub,
+  # which refuses it, and the pull would fail.
+  license_registry_host = local.license_from_api ? var.license_from_api.registry_host : local.registry_host
 }
 
 locals {
@@ -484,9 +530,12 @@ locals {
       rootToken        = { secretName = azurerm_key_vault_secret.root_token.name }
 
       license = {
-        secretName     = var.license == null ? "" : azurerm_key_vault_secret.registry_license[0].name
-        registry       = local.registry_host
-        pullSecretName = local.chart_pull_secret_name
+        secretName       = var.license != null ? azurerm_key_vault_secret.registry_license[0].name : local.license_from_api ? local.license_secret_name : ""
+        registry         = local.license_registry_host
+        pullSecretName   = local.chart_pull_secret_name
+        fromApi          = local.license_from_api
+        deploymentId     = local.license_from_api ? var.license_from_api.deployment_id : ""
+        identityClientId = local.license_from_api ? module.workload_identity.registry_license_client_id : ""
       }
 
       agents = merge(
@@ -549,12 +598,13 @@ locals {
 
 # The API and the web app export to the telemetry gateway only when there is
 # one. With telemetry disabled the `otel` key is absent rather than null, so
-# each chart's own default stays in place.
+# each chart's own default stays in place. The security gateway's keys are
+# absent in the same way while it is off (security-gateway.tf).
 locals {
   platform_values = merge(local.base_platform_values, {
-    api = merge(local.base_platform_values.api, local.telemetry_chart_values)
+    api = merge(local.base_platform_values.api, local.telemetry_chart_values, local.security_gateway_api_values)
     web = merge(local.base_platform_values.web, local.telemetry_chart_values)
-  })
+  }, local.security_gateway_chart_values)
 }
 
 resource "helm_release" "platform" {

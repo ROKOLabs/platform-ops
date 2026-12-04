@@ -1,5 +1,13 @@
 # Preserve all existing client state addresses when introducing the wrapper.
 moved {
+  from = azurerm_key_vault_secret.egress_check
+  to   = module.implementation.azurerm_key_vault_secret.egress_check
+}
+moved {
+  from = azurerm_key_vault_secret.egress_signing_key
+  to   = module.implementation.azurerm_key_vault_secret.egress_signing_key
+}
+moved {
   from = azurerm_key_vault_secret.root_token
   to   = module.implementation.azurerm_key_vault_secret.root_token
 }
@@ -80,8 +88,16 @@ moved {
   to   = module.implementation.random_bytes.secret_encryption_key
 }
 moved {
+  from = random_password.egress_check
+  to   = module.implementation.random_password.egress_check
+}
+moved {
   from = random_password.root_token
   to   = module.implementation.random_password.root_token
+}
+moved {
+  from = tls_private_key.egress_signing
+  to   = module.implementation.tls_private_key.egress_signing
 }
 moved {
   from = tls_private_key.origin
@@ -90,6 +106,14 @@ moved {
 moved {
   from = tls_self_signed_cert.origin
   to   = module.implementation.tls_self_signed_cert.origin
+}
+moved {
+  from = azurerm_key_vault_access_policy.registry_license
+  to   = module.implementation.azurerm_key_vault_access_policy.registry_license
+}
+moved {
+  from = azurerm_role_assignment.registry_license
+  to   = module.implementation.azurerm_role_assignment.registry_license
 }
 moved {
   from = azurerm_key_vault_secret.registry_license

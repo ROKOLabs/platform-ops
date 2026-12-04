@@ -9,6 +9,7 @@ release channel. Each release includes matching Terraform, Helm and image versio
 - [Deployment setup](#before-you-start)
 - [Telemetry](#telemetry)
 - [Agent nodes](#agent-nodes)
+- [Security gateway](#security-gateway)
 - [Pulling images through the Chorus registry](#pulling-images-through-the-chorus-registry)
 - [Licensing](#licensing)
 - [Common variations](#common-variations)
@@ -91,7 +92,7 @@ local, which is why it is separate.
 
 ```hcl
 module "tf_backend" {
-  source      = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws/tf-backend?ref=1.6.16"
+  source      = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws/tf-backend?ref=1.6.17"
   bucket_name = "acme-prod-tfstate"
 }
 ```
@@ -288,6 +289,13 @@ per-process and per-object resource attributes that no query reads, such as
 `process.command_args` and `k8s.pod.uid`. Sampling needs every span of a trace
 in one gateway replica, so the gateway runs one replica.
 
+From agent pods in the `agents` namespace, the gateway keeps only the agent's
+own run, tool and checkpoint spans and `roko.agent.*` metrics, and log records
+with just their severity and event name. It drops every other span, metric and
+attribute, including URLs, repository names, paths and message text. It finds a
+record's pod by its connection address, so a pod cannot pass for another
+namespace. The full log lines stay in the pod log.
+
 Every signal carries `roko.deployment`. Set `telemetry.deployment_name` to the
 deployment's client name in the Deployments Portal, so the data is
 identifiable. Without it, the value is `name` on AWS and `resource_prefix` (or
@@ -367,7 +375,7 @@ sequenceDiagram
 
 - The chart side of the warm pool (the placeholders, the ScaledObject and the
   pre-pull DaemonSet) is in platform 0.0.24 and later. `platform_version` in
-  each module's `version.tf` pins the chart, so a deployment at `?ref=1.6.16`
+  each module's `version.tf` pins the chart, so a deployment at `?ref=1.6.17`
   or later gets both halves. An older chart ignores `api.agents.warmPool`:
   the pool and KEDA exist, agent Jobs land on the pool, and no placeholder
   renders.
@@ -473,6 +481,102 @@ without `privileged`, and rootless Podman runs its containers, as on AWS.
   use. Set `agent_vm_isolation = false` where it has none, or where the
   region has no size that runs a nested VM.
 
+## Security gateway
+
+The security gateway is a proxy that agent sessions reach the internet
+through. It holds every project's network rules and refuses a connection
+with 403 before any TLS. Each project's operators choose its mode on the
+project's **Network access** page:
+
+| Mode | What a session can reach |
+| --- | --- |
+| Off | Any public host and port |
+| Blocklist | Any host except the built-in default blocklist and the hosts the operator blocks |
+| Allowed hosts only | The platform's own hosts and the hosts the operator lists |
+
+Every mode refuses internal addresses: private networks, `127.0.0.0/8`,
+`169.254.0.0/16` (cloud metadata), `100.64.0.0/10` and `0.0.0.0/8`. Sessions
+behind the gateway have no DNS server, so internet names do not resolve inside
+a session. The gateway resolves them.
+
+**Turn it on.** The gateway is off by default. One input on either module
+turns it on for every project, and each project starts in Off:
+
+```hcl
+security_gateway = { enabled = true, session_proxy = "all" }
+```
+
+| `security_gateway` field | Default | Effect |
+| --- | --- | --- |
+| `enabled` | `false` | Installs the gateway, two replicas, with its secrets. It carries no traffic while `session_proxy` is `off`. |
+| `session_proxy` | `off` | Which projects' sessions use the gateway: `off`, project slugs separated by commas with no spaces (such as `"pilot,ops"`), or `all`. |
+| `platform_hosts` | `[]` | Hosts that Blocklist and Allowed hosts only sessions may always reach on ports 80 and 443, beside the ones the module adds: the model API, the checkpoint storage and, on AWS, STS, or on Azure, Entra ID. |
+
+After the apply, restart every agent session that was running: stop it, then
+resume it. A session saves a checkpoint when it stops and resumes behind the
+gateway. Sessions that keep running keep their old network settings. Restart
+them the same way after the gateway's or the API's Kubernetes Service is
+deleted and created again, because a running session keeps the old Service
+address.
+
+To turn it off, set `session_proxy = "off"`, apply, and restart the sessions
+that run behind the gateway.
+
+**The cluster must enforce NetworkPolicy.** A session reaches only the
+gateway, the API and the telemetry collector because a Kubernetes
+NetworkPolicy, `roko-agent-sessions-egress` in the `agents` namespace, allows
+nothing else. The node enforces it outside the session, so an agent that
+unsets `HTTPS_PROXY` cannot go around the gateway. A cluster whose network
+plugin ignores NetworkPolicy accepts the policy with no error and enforces
+nothing.
+
+| Cloud | Requirement | Check |
+| --- | --- | --- |
+| AWS | `network_policy_enforcement = true` on the module, which turns on the EKS Auto Mode network policy controller | `kubectl -n kube-system get configmap amazon-vpc-cni -o jsonpath='{.data.enable-network-policy-controller}'` prints `true` |
+| Azure | The module creates the cluster with Azure network policy | `az aks show -g <resource group> -n <cluster> --query networkProfile.networkPolicy -o tsv` prints `azure` |
+| A cluster you installed another way | A network plugin that enforces egress NetworkPolicy | Your plugin's documentation |
+
+Then check from inside a session that runs behind the gateway. The first
+command must time out, and the second must print an HTTP status line:
+
+```sh
+env -u HTTPS_PROXY -u https_proxy curl -sS -m 8 -o /dev/null https://example.com
+curl -sSI -m 8 https://example.com | head -1
+```
+
+**Read the gateway's block events.** The gateway writes one JSON line to its
+standard output for each refused connection. Allowed connections are not
+logged. The module's telemetry collector never exports these lines, so block
+events stay in your cluster and in the log system you choose.
+
+```json
+{"event":"blocked","time":"2026-12-02T10:00:00Z","project_slug":"ops","project_id":"…","session_id":"…","host":"pastebin.com","port":"443","sni":"","reason":"default-blocklist","client":"10.0.12.34"}
+```
+
+| `reason` | Meaning |
+| --- | --- |
+| `default-blocklist`, `threat-list` | The host is on the built-in blocklist or a configured threat feed |
+| `deny-list` | The project's operator blocked the host |
+| `default-deny` | Allowed hosts only, and the host is not listed |
+| `port-not-allowed` | A port other than 80 or 443 with no port exception |
+| `internal-address` | The host resolves to an internal address |
+| `dns-failure` | The name does not resolve |
+| `revoked-token` | The session has ended |
+| `sni-mismatch` | The TLS name differs from the host the session asked for |
+
+With `kubectl`:
+
+```sh
+kubectl -n service logs -l app=roko-security-gateway -c gateway --prefix --since=1h | grep '"event":"blocked"'
+```
+
+To keep them, point any collector that reads container standard output at
+the `gateway` container of the `roko-security-gateway` pods in the `service`
+namespace, such as CloudWatch Container Insights on EKS or Container insights
+in Azure Monitor on AKS. Filter on `"event":"blocked"`. The lines name client
+hosts and projects, so give the log group the access controls you give the
+platform's other logs.
+
 ## Day two
 
 **Upgrade to a new release.** Change the `?ref=` in your `source` and apply. One
@@ -544,6 +648,29 @@ limited. A deployment that will not accept that leaves `license` unset, delivers
 a `kubernetes.io/dockerconfigjson` Secret named `roko-registry-pull` to the
 `service` and `agents` namespaces itself, and names it in
 `image_pull_secret_name` instead. Setting both inputs is refused.
+
+### The API delivers the license by default
+
+A deployment that sets neither `license` nor `image_pull_secret_name` gets the
+pull Secret without any input. The API holds the license an administrator saved
+in the app, and Chorus answers the deployment id on each status report. The
+API writes both to the license secret, and External Secrets renders
+`roko-registry-pull` from it. The license never reaches Terraform or its state
+file. `image_registry` is unchanged, so the images still come from where they
+came before.
+
+| Cloud | What the module adds | What the API may do |
+| --- | --- | --- |
+| AWS | The secret `<name>/registry-license` with no value, and one policy on the API role | `secretsmanager:PutSecretValue` on that secret |
+| Azure, `rbac` vault | The identity `<prefix>-registry-license`, which only the `roko-api` ServiceAccount can use, and Key Vault Secrets Officer on the secret `registry-license` | Read, write and delete that one secret |
+| Azure, `access_policy` vault | The same identity, and an access policy with `Set` | Set any secret in the vault, and read none |
+
+On Azure a client that grants roles itself finds the role in
+`required_role_assignments` under the key `registry-license`. Until the role
+exists the API logs `Cannot write the license` on each status report, and
+nothing else changes.
+
+`license_from_api = null` turns this off.
 
 ### A new deployment
 
@@ -646,7 +773,7 @@ attempts, and the License page says what the failure was.
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.16"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.17"
 
   name         = "acme-prod"
   region       = "us-east-1"
@@ -674,7 +801,7 @@ module "roko" {
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.16"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.17"
 
   name         = "acme-prod"
   region       = "us-east-1"
@@ -694,7 +821,7 @@ A deployment migrating off hand-written Terraform states the names it already ha
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.16"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.17"
 
   name         = "rokolabs-dev"
   region       = "us-east-1"
@@ -726,7 +853,7 @@ The only supported override of the version constant. It changes the images, neve
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.16"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.17"
 
   name         = "rokolabs-dev"
   region       = "us-east-1"
@@ -783,7 +910,7 @@ that fail the backend's three-minute pod health check need a retry.
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.16"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.17"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -876,7 +1003,7 @@ Two rules keep this safe:
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.16"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.17"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -909,7 +1036,7 @@ the subnet, `roles_granted_by_client` moves the grant to the client; see
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.16"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.17"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -981,10 +1108,10 @@ module "roko" {
 | Input | Type | Default | Purpose |
 | --- | --- | --- | --- |
 | `image_registry` | string | `docker.io/rokoplatform` | Registry the chart pulls from. |
-| `image_names` | object | `{}` | Repository name per image: `api`, `web`, `agent`. Defaults are Docker Hub's. |
+| `image_names` | object | `{}` | Repository name per image: `api`, `web`, `agent`, `security_gateway`. Defaults are Docker Hub's. |
 | `image_tag` | string | `""` | Empty means the module's own version. Set only by a lane that builds its own images. |
 | `license` | object | null | `{ deployment_id, key }`, the pair Chorus issues. Sensitive: it reaches the state file. Set it to pull through the Chorus registry, and the module writes it to the cloud secret store and has the chart render the pull Secret. See [Pulling images through the Chorus registry](#pulling-images-through-the-chorus-registry). |
-| `license_from_api` | object | null | `{ deployment_id, registry_host }`. The API writes the license it already holds to the license secret, and the license never reaches the state file. Use it instead of `license` on a deployment that already runs with a saved license. `registry_host` defaults to `registry.buildwithchorus.com`. Set `image_registry` to the registry afterwards, once `roko-registry-pull` reports `SecretSynced`. |
+| `license_from_api` | object | `{}` | `{ deployment_id, registry_host }`, both optional. On by default: the API writes the license it already holds to the license secret, and the license never reaches the state file. `license`, `image_pull_secret_name` or null turns it off. `deployment_id` overrides the id Chorus answers on the status report. `registry_host` defaults to `registry.buildwithchorus.com`. See [The API delivers the license by default](#the-api-delivers-the-license-by-default). |
 | `image_pull_secret_name` | string | `""` | Name of a dockerconfigjson Secret that something outside Terraform delivers to the `service` and `agents` namespaces. Use it instead of `license`, never with it. |
 | `chart_values` | any | `{}` | Merged over the computed chart values. Passed to Helm as a second values document, so the merge is deep. |
 | `external_secrets_chart_version` | string | `2.8.0` | external-secrets chart version. |
@@ -1024,6 +1151,12 @@ Every name defaults to one derived from `name`, which is what a new deployment w
 | Input | Type | Default | Purpose |
 | --- | --- | --- | --- |
 | `telemetry` | object | `{}` | `enabled` (bool, `true`), `endpoint` (string, `https://otlp.rokolabs.ai`), `protocol` (`http/protobuf` or `grpc`, default `http/protobuf`), `header_names` (list(string), `["api-key"]`), `deployment_name` (string, default `name`). Header values come from the `telemetry_headers_secret` secret. See [Telemetry](#telemetry). |
+
+### Security gateway
+
+| Input | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `security_gateway` | object | `{}` | `enabled` (bool, `false`), `session_proxy` (string, `off`), `platform_hosts` (list(string), `[]`). See [Security gateway](#security-gateway). |
 
 ## Appendix B: `modules/aws` outputs
 
@@ -1094,9 +1227,10 @@ The same shape with Azure's own names. Four names are required rather than deriv
 | Input | Type | Default | Purpose |
 | --- | --- | --- | --- |
 | `image_registry` | string | `docker.io/rokoplatform` | Registry the chart pulls from. |
-| `image_names` | object | `{}` | Repository name per image: `api`, `web`, `agent`. |
+| `image_names` | object | `{}` | Repository name per image: `api`, `web`, `agent`, `security_gateway`. |
 | `image_tag` | string | `""` | Empty means the module's own version. |
 | `license` | object | null | `{ deployment_id, key }`, the pair Chorus issues. Sensitive: it reaches the state file. Set it to pull through the Chorus registry, and the module writes it to the cloud secret store and has the chart render the pull Secret. See [Pulling images through the Chorus registry](#pulling-images-through-the-chorus-registry). |
+| `license_from_api` | object | `{}` | `{ deployment_id, registry_host }`, both optional. On by default: the API writes the license it already holds to the `registry-license` secret as an identity of its own, and the license never reaches the state file. `license`, `image_pull_secret_name` or null turns it off. See [The API delivers the license by default](#the-api-delivers-the-license-by-default). |
 | `image_pull_secret_name` | string | `""` | Name of a dockerconfigjson Secret that something outside Terraform delivers to the `service` and `agents` namespaces. Use it instead of `license`, never with it. |
 | `chart_values` | any | `{}` | Merged deeply over the computed chart values. |
 | `uploads_container_name` | string | `uploads` | Blob container shared by artifacts and prototypes. |
@@ -1129,7 +1263,7 @@ The same shape with Azure's own names. Four names are required rather than deriv
 | `agent_node_idle_timeout` | string | `30s` | How long an empty node on the agents NodePool stays up, as a Karpenter duration. NAP shape only. |
 | `agent_node_class_name` | string | `default` | The `AKSNodeClass` the agents NodePool provisions from. With `agent_vm_isolation` on, `default` makes the module create and use the class `agents`. NAP shape only. |
 | `agent_vm_isolation` | bool | `true` | Runs each agent session in its own VM through AKS Pod Sandboxing, with rootless Podman as its container engine. Needs `kubernetes_version` 1.32 or later. See [Session VMs on Azure](#session-vms-on-azure). |
-| `roles_granted_by_client` | set(string) | `null` | `null`: Terraform creates the AKS subnet role assignment. A set: the client creates it by hand, and each entry names a `required_role_assignments` row that is in place; the only key is `aks-subnet`. Without it the cluster keeps the pre-NAP shape. See "Clients that grant roles themselves". |
+| `roles_granted_by_client` | set(string) | `null` | `null`: Terraform creates the AKS subnet role assignment. A set: the client creates it by hand, and each entry names a `required_role_assignments` row that is in place; the keys are `aks-subnet` and `registry-license`. Without `aks-subnet` the cluster keeps the pre-NAP shape. Without `registry-license` the API cannot deliver the license, and it logs that. See "Clients that grant roles themselves". |
 | `key_vault_authorization` | string | `rbac` | `rbac` grants through role assignments. `access_policy` grants through vault access policies, which Contributor alone can write. Switching an existing vault needs `roleAssignments/write` in either direction, so choose before the first apply. |
 | `key_vault_soft_delete_retention_days` | number | `7` | How long a deleted vault, and a deleted secret in it, can be recovered. 7 to 90. |
 | `acr_enabled` | bool | `true` | Create the container registry and grant the kubelet AcrPull on it. Off for a deployment that pulls the published images from Docker Hub. |
@@ -1141,6 +1275,12 @@ The same shape with Azure's own names. Four names are required rather than deriv
 | Input | Type | Default | Purpose |
 | --- | --- | --- | --- |
 | `telemetry` | object | `{}` | `enabled` (bool, `true`), `endpoint` (string, `https://otlp.rokolabs.ai`), `protocol` (`http/protobuf` or `grpc`, default `http/protobuf`), `header_names` (list(string), `["api-key"]`), `deployment_name` (string, default `resource_prefix`, or `name` when that is empty). Header values come from the `telemetry_headers_secret` secret. See [Telemetry](#telemetry). |
+
+### Security gateway
+
+| Input | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `security_gateway` | object | `{}` | `enabled` (bool, `false`), `session_proxy` (string, `off`), `platform_hosts` (list(string), `[]`). See [Security gateway](#security-gateway). |
 
 ## Appendix D: `modules/azure` outputs
 
@@ -1161,7 +1301,7 @@ The names match `modules/aws` wherever the thing behind them matches, so a calle
 | `root_token` | Sensitive. The token that starts a root session at `/app/root`. The same value is in the secret store. |
 | `acr_login_server` | Registry a lane that builds its own images pushes to. Null when `acr_enabled` is false. |
 | `aks_control_plane_principal_id` | Principal ID of the AKS control-plane identity, for the client that grants it subnet access itself. |
-| `required_role_assignments` | The role assignments `roles_granted_by_client` covers, as `{key, purpose, principal_id, role, scope}` rows; today the AKS subnet grant. Terraform creates them when the variable is null; the client creates them otherwise. |
+| `required_role_assignments` | The role assignments `roles_granted_by_client` covers, as `{key, purpose, principal_id, role, scope}` rows: the AKS subnet grant, and on an `rbac` vault the license secret grant. Terraform creates them when the variable is null; the client creates them otherwise. |
 | `foundry_account_id` | Foundry account passed to the API for ambient model discovery and testing. |
 | `foundry_openai_endpoint`, `foundry_gpt_deployment_name` | Values for configuring a stored Azure OpenAI provider. |
 | `telemetry_otlp_endpoint` | In-cluster OTLP/HTTP URL of the telemetry gateway. Null when telemetry is disabled. |
@@ -1196,7 +1336,7 @@ To hold a deployment steady at one release, pin to the semver tag:
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.16"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.17"
   # ... rest of the configuration
 }
 ```
@@ -1207,7 +1347,7 @@ To roll back to an earlier release, change the `ref` to that semver and apply ag
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.16"  # rolled back
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.17"  # rolled back
   # ... rest of the configuration
 }
 

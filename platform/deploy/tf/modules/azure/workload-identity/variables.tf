@@ -42,6 +42,12 @@ variable "key_vault_authorization" {
   default     = "rbac"
 }
 
+variable "license_from_api" {
+  description = "Create the identity roko-api writes the registry license as."
+  type        = bool
+  default     = false
+}
+
 variable "service_namespace" {
   description = "Namespace of the roko-api ServiceAccount."
   type        = string

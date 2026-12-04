@@ -263,8 +263,8 @@ resource "aws_secretsmanager_secret_version" "root_token" {
 # Rotating the license means writing a new version here. External Secrets picks
 # it up within its refresh interval, and no pod restarts.
 #
-# With `license_from_api` Terraform creates the secret and never a version: the
-# API writes the value, so the license stays out of the state file.
+# When the API delivers the license, Terraform creates the secret and never a
+# version: the API writes the value, so the license stays out of the state file.
 resource "aws_secretsmanager_secret" "registry_license" {
   count = local.license_secret_managed ? 1 : 0
 
@@ -523,7 +523,7 @@ data "aws_iam_policy_document" "api_bedrock" {
 # Write only. The API holds the license already, so it has no reason to read
 # the secret back, and External Secrets is the only reader.
 data "aws_iam_policy_document" "api_registry_license" {
-  count = var.license_from_api == null ? 0 : 1
+  count = local.license_from_api ? 1 : 0
 
   statement {
     actions   = ["secretsmanager:PutSecretValue"]
@@ -532,7 +532,7 @@ data "aws_iam_policy_document" "api_registry_license" {
 }
 
 resource "aws_iam_role_policy" "api_registry_license" {
-  count = var.license_from_api == null ? 0 : 1
+  count = local.license_from_api ? 1 : 0
 
   name   = "registry-license-write"
   role   = aws_iam_role.api.id
@@ -792,7 +792,13 @@ locals {
   #
   # With a license, the chart creates and owns the Secret under the name below;
   # without one, the name points at a Secret somebody else delivers.
-  license_secret_managed = var.license != null || var.license_from_api != null
+  #
+  # The API delivers the license unless somebody else owns the pull Secret:
+  # Terraform through `license`, or the tenant through `image_pull_secret_name`.
+  # Whether a license is set is no secret, and the mark would otherwise reach
+  # every value derived from this one.
+  license_from_api       = var.license_from_api != null && nonsensitive(var.license == null) && var.image_pull_secret_name == ""
+  license_secret_managed = var.license != null || local.license_from_api
   chart_pull_secret_name = "roko-registry-pull"
   pull_secret_name       = local.license_secret_managed ? local.chart_pull_secret_name : var.image_pull_secret_name
   image_pull_secrets     = local.pull_secret_name == "" ? [] : [{ name = local.pull_secret_name }]
@@ -802,10 +808,10 @@ locals {
   # that could disagree with it.
   registry_host = split("/", var.image_registry)[0]
 
-  # With `license_from_api` the credential is for the gateway whatever
-  # `image_registry` says. A license filed under Docker Hub's host would be sent
-  # to Docker Hub, which refuses it, and the pull would fail.
-  license_registry_host = var.license_from_api != null ? var.license_from_api.registry_host : local.registry_host
+  # A license the API delivers is for the gateway whatever `image_registry`
+  # says. A license filed under Docker Hub's host would be sent to Docker Hub,
+  # which refuses it, and the pull would fail.
+  license_registry_host = local.license_from_api ? var.license_from_api.registry_host : local.registry_host
 }
 
 locals {
@@ -837,8 +843,8 @@ locals {
         secretName     = local.license_secret_managed ? aws_secretsmanager_secret.registry_license[0].name : ""
         registry       = local.license_registry_host
         pullSecretName = local.chart_pull_secret_name
-        fromApi        = var.license_from_api != null
-        deploymentId   = var.license_from_api != null ? var.license_from_api.deployment_id : ""
+        fromApi        = local.license_from_api
+        deploymentId   = local.license_from_api ? var.license_from_api.deployment_id : ""
       }
 
       agents = merge(
@@ -886,12 +892,13 @@ locals {
 
 # The API and the web app export to the telemetry gateway only when there is
 # one. With telemetry disabled the `otel` key is absent rather than null, so
-# each chart's own default stays in place.
+# each chart's own default stays in place. The security gateway's keys are
+# absent in the same way while it is off (security-gateway.tf).
 locals {
   platform_values = merge(local.base_platform_values, {
-    api = merge(local.base_platform_values.api, local.telemetry_chart_values)
+    api = merge(local.base_platform_values.api, local.telemetry_chart_values, local.security_gateway_api_values)
     web = merge(local.base_platform_values.web, local.telemetry_chart_values)
-  })
+  }, local.security_gateway_chart_values)
 }
 
 resource "helm_release" "platform" {

@@ -155,9 +155,10 @@ variable "image_registry" {
 variable "image_names" {
   description = "Repository name of each image inside `image_registry`."
   type = object({
-    api   = optional(string, "api")
-    web   = optional(string, "web")
-    agent = optional(string, "agent")
+    api              = optional(string, "api")
+    web              = optional(string, "web")
+    agent            = optional(string, "agent")
+    security_gateway = optional(string, "security-gateway")
   })
   default = {}
 }
@@ -190,6 +191,20 @@ variable "license" {
   validation {
     condition     = var.license == null || var.image_pull_secret_name == ""
     error_message = "Set license or image_pull_secret_name, not both: each names a different owner for the same pull Secret."
+  }
+}
+
+variable "license_from_api" {
+  description = "Let the API deliver the license to the cluster. On by default: the module gives roko-api an identity of its own that may write the `registry-license` secret in Key Vault and nothing else. The API then writes the license it already holds under the deployment id Chorus answers on the status report, External Secrets renders the pull Secret for `registry_host`, and the license never reaches the state file. Pulls from `image_registry` stay as they are. Under `key_vault_authorization = \"rbac\"` the grant is a role on that one secret, which a client that grants roles itself finds in `required_role_assignments`. Under `access_policy` a vault has no per-secret grant, so the identity may set any secret in the vault and read none. Setting `license` or `image_pull_secret_name` turns this off, because each names another owner for the same pull Secret, and so does null. `deployment_id` overrides the id Chorus answers, and most deployments leave it out."
+  type = object({
+    deployment_id = optional(string, "")
+    registry_host = optional(string, "registry.buildwithchorus.com")
+  })
+  default = {}
+
+  validation {
+    condition     = var.license_from_api == null || can(regex("^[A-Za-z0-9._-]{0,128}$", var.license_from_api.deployment_id))
+    error_message = "license_from_api.deployment_id must be at most 128 characters of letters, digits, dot, underscore or hyphen."
   }
 }
 
@@ -278,18 +293,41 @@ variable "telemetry" {
   }
 }
 
+# ── Security gateway ─────────────────────────────────────────────────────────
+
+variable "security_gateway" {
+  description = "The security gateway that agent sessions reach the internet through. `enabled` installs it with no traffic. `session_proxy` decides which projects' sessions use it: `off`, a comma-separated list of project slugs, or `all`. While it is not `off`, those sessions get the gateway as their proxy, no DNS, and a NetworkPolicy that allows only the gateway, the API and the telemetry collector, so the cluster must enforce NetworkPolicy. `platform_hosts` adds hosts that sessions in a Blocklist or Allowed hosts only project may always reach on ports 80 and 443, beside the model API, the checkpoint storage and the identity endpoints this module adds."
+  type = object({
+    enabled        = optional(bool, false)
+    session_proxy  = optional(string, "off")
+    platform_hosts = optional(list(string), [])
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = can(regex("^(off|all|[a-z0-9][a-z0-9-]*(,[a-z0-9][a-z0-9-]*)*)$", var.security_gateway.session_proxy))
+    error_message = "security_gateway.session_proxy must be \"off\", \"all\", or project slugs separated by commas with no spaces."
+  }
+
+  validation {
+    condition     = var.security_gateway.enabled || var.security_gateway.session_proxy == "off"
+    error_message = "security_gateway.session_proxy needs security_gateway.enabled = true."
+  }
+}
+
 # ── Misc ─────────────────────────────────────────────────────────────────────
 
 variable "roles_granted_by_client" {
-  description = "null: Terraform creates the AKS subnet role assignment, which needs Microsoft.Authorization/roleAssignments/write on the subnet (the default). A set: the client creates it by hand, and each entry names a row of `required_role_assignments` that is in place. The only key is `aks-subnet`; without it the cluster keeps the pre-NAP shape of system-assigned identity, fixed `agents` pool, and no node auto-provisioning. Never remove a key; the plan then tears down what depends on it. See \"Clients that grant roles themselves\" in the README."
+  description = "null: Terraform creates the AKS subnet role assignment, which needs Microsoft.Authorization/roleAssignments/write on the subnet (the default). A set: the client creates it by hand, and each entry names a row of `required_role_assignments` that is in place. The keys are `aks-subnet` and `registry-license`. Without `aks-subnet` the cluster keeps the pre-NAP shape of system-assigned identity, fixed `agents` pool, and no node auto-provisioning. `registry-license` changes nothing in the plan: until the role is granted the API logs that it cannot write the license, and pulls stay as they are. Never remove a key; the plan then tears down what depends on it. See \"Clients that grant roles themselves\" in the README."
   type        = set(string)
   default     = null
 
   validation {
     condition = var.roles_granted_by_client == null || alltrue([
-      for role in var.roles_granted_by_client : contains(["aks-subnet"], role)
+      for role in var.roles_granted_by_client : contains(["aks-subnet", "registry-license"], role)
     ])
-    error_message = "roles_granted_by_client accepts only \"aks-subnet\"."
+    error_message = "roles_granted_by_client accepts only \"aks-subnet\" and \"registry-license\"."
   }
 }
 

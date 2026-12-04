@@ -129,3 +129,9 @@ variable "node_tolerations" {
   type        = any
   default     = [{ operator = "Exists" }]
 }
+
+variable "agents_namespace" {
+  description = "Namespace the agent session pods run in. The gateway keeps only allowlisted telemetry from pods in it."
+  type        = string
+  default     = "agents"
+}

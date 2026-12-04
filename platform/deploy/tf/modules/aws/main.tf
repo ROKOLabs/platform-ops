@@ -45,6 +45,7 @@ module "implementation" {
   monthly_budget_usd                 = var.monthly_budget_usd
   budget_notify_emails               = var.budget_notify_emails
   telemetry                          = var.telemetry
+  security_gateway                   = var.security_gateway
   external_secrets_chart_version     = var.external_secrets_chart_version
   tags                               = var.tags
   plan_principal_arns                = var.plan_principal_arns
@@ -57,4 +58,5 @@ module "implementation" {
   ecr_untagged_expiry_days           = var.ecr_untagged_expiry_days
   external_admin_principal_arns      = var.external_admin_principal_arns
   network_tags                       = var.network_tags
+  network_policy_enforcement         = var.network_policy_enforcement
 }

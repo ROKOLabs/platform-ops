@@ -57,15 +57,27 @@ output "aks_control_plane_principal_id" {
 
 output "required_role_assignments" {
   description = "Role assignments the client grants itself when `roles_granted_by_client` is a set; Terraform creates them when it is null. Grant each row, then add its `key` to `roles_granted_by_client`."
-  value = [
-    {
-      key          = "aks-subnet"
-      purpose      = "The AKS control plane joins NAP nodes to the subnet"
-      principal_id = module.aks.control_plane_principal_id
-      role         = "Network Contributor"
-      scope        = module.vnet.aks_subnet_id
-    },
-  ]
+  value = concat(
+    [
+      {
+        key          = "aks-subnet"
+        purpose      = "The AKS control plane joins NAP nodes to the subnet"
+        principal_id = module.aks.control_plane_principal_id
+        role         = "Network Contributor"
+        scope        = module.vnet.aks_subnet_id
+      },
+    ],
+    # A vault on access policies needs no role: Terraform writes the policy.
+    local.license_from_api && var.key_vault_authorization == "rbac" ? [
+      {
+        key          = "registry-license"
+        purpose      = "The API writes the registry license it already holds"
+        principal_id = module.workload_identity.registry_license_principal_id
+        role         = "Key Vault Secrets Officer"
+        scope        = local.license_secret_scope
+      },
+    ] : [],
+  )
 }
 
 output "tickets_identity_client_id" {

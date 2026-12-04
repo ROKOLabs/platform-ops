@@ -108,6 +108,14 @@ moved {
   to   = module.implementation.aws_secretsmanager_secret.db_master
 }
 moved {
+  from = aws_secretsmanager_secret.egress_check
+  to   = module.implementation.aws_secretsmanager_secret.egress_check
+}
+moved {
+  from = aws_secretsmanager_secret.egress_signing_key
+  to   = module.implementation.aws_secretsmanager_secret.egress_signing_key
+}
+moved {
   from = aws_secretsmanager_secret.root_token
   to   = module.implementation.aws_secretsmanager_secret.root_token
 }
@@ -122,6 +130,14 @@ moved {
 moved {
   from = aws_secretsmanager_secret_version.db_master
   to   = module.implementation.aws_secretsmanager_secret_version.db_master
+}
+moved {
+  from = aws_secretsmanager_secret_version.egress_check
+  to   = module.implementation.aws_secretsmanager_secret_version.egress_check
+}
+moved {
+  from = aws_secretsmanager_secret_version.egress_signing_key
+  to   = module.implementation.aws_secretsmanager_secret_version.egress_signing_key
 }
 moved {
   from = aws_secretsmanager_secret_version.root_token
@@ -162,6 +178,10 @@ moved {
 moved {
   from = kubernetes_namespace_v1.agents
   to   = module.implementation.kubernetes_namespace_v1.agents
+}
+moved {
+  from = kubernetes_config_map_v1.network_policy_controller
+  to   = module.implementation.kubernetes_config_map_v1.network_policy_controller
 }
 moved {
   from = kubernetes_namespace_v1.keda
@@ -216,6 +236,10 @@ moved {
   to   = module.implementation.random_password.db_master
 }
 moved {
+  from = random_password.egress_check
+  to   = module.implementation.random_password.egress_check
+}
+moved {
   from = random_password.root_token
   to   = module.implementation.random_password.root_token
 }
@@ -230,6 +254,10 @@ moved {
 moved {
   from = time_static.db
   to   = module.implementation.time_static.db
+}
+moved {
+  from = tls_private_key.egress_signing
+  to   = module.implementation.tls_private_key.egress_signing
 }
 moved {
   from = tls_private_key.origin

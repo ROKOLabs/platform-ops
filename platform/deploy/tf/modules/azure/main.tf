@@ -27,6 +27,7 @@ module "implementation" {
   image_names                           = var.image_names
   image_tag                             = var.image_tag
   license                               = var.license
+  license_from_api                      = var.license_from_api
   image_pull_secret_name                = var.image_pull_secret_name
   chart_values                          = var.chart_values
   uploads_container_name                = var.uploads_container_name
@@ -34,6 +35,7 @@ module "implementation" {
   artifact_cors_origins                 = var.artifact_cors_origins
   foundry                               = var.foundry
   telemetry                             = var.telemetry
+  security_gateway                      = var.security_gateway
   roles_granted_by_client               = var.roles_granted_by_client
   key_vault_authorization               = var.key_vault_authorization
   key_vault_soft_delete_retention_days  = var.key_vault_soft_delete_retention_days
