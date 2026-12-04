@@ -58,11 +58,18 @@ provider "helm" {
 }
 
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.17"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.18"
 
   name         = "acme-prod" # CHANGE ME
   location     = "southcentralus"
   ingress_host = "acme.rokolabs.ai" # CHANGE ME
+
+  # The default registry is the Chorus registry gateway, which needs the
+  # deployment's license. A new deployment has none saved yet, so its first
+  # apply pulls from Docker Hub. Remove this line once an administrator has
+  # saved the license in the app and the `roko-registry-pull` ExternalSecret
+  # reports SecretSynced. See "A new deployment" in the README.
+  image_registry = "docker.io/rokoplatform"
 
   # `name` names the resource group and, by default, everything inside it. Set
   # this to name the contents differently. Every name it feeds is force-new, so

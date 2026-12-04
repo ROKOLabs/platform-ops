@@ -58,12 +58,19 @@ provider "helm" {
 }
 
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.17"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.18"
 
   name         = "acme-prod" # CHANGE ME
   region       = "us-east-1" # CHANGE ME, together with the provider above
   azs          = ["us-east-1a", "us-east-1b", "us-east-1c"]
   ingress_host = "acme.rokolabs.ai" # CHANGE ME
+
+  # The default registry is the Chorus registry gateway, which needs the
+  # deployment's license. A new deployment has none saved yet, so its first
+  # apply pulls from Docker Hub. Remove this line once an administrator has
+  # saved the license in the app and the `roko-registry-pull` ExternalSecret
+  # reports SecretSynced. See "A new deployment" in the README.
+  image_registry = "docker.io/rokoplatform"
 
   # A /22 per zone for pods and a /24 per zone for load balancers. Widen it only
   # if this cluster will run much more than the platform. It cannot be changed

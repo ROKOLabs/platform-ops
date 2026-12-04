@@ -163,9 +163,14 @@ variable "db_deletion_protection" {
 # ── Images and chart ─────────────────────────────────────────────────────────
 
 variable "image_registry" {
-  description = "Registry the chart pulls images from."
+  description = "Registry the chart pulls images from. The default is the Chorus registry gateway, which checks the deployment's license on every pull. The cluster holds the pull Secret for it once the API has delivered the license, which a running deployment did under 1.6.17. A new deployment has no license saved yet, so it sets `docker.io/rokoplatform` for its first apply, or sets `license`."
   type        = string
-  default     = "docker.io/rokoplatform"
+  default     = "registry.buildwithchorus.com/rokoplatform"
+
+  validation {
+    condition     = split("/", var.image_registry)[0] != "registry.buildwithchorus.com" || var.license != null || var.license_from_api != null || var.image_pull_secret_name != ""
+    error_message = "The Chorus registry gateway needs a pull Secret. Keep license_from_api, set license or image_pull_secret_name, or set image_registry to another registry."
+  }
 }
 
 variable "image_names" {

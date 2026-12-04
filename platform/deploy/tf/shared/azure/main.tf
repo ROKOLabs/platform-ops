@@ -481,8 +481,17 @@ locals {
 
       imagePullSecrets = local.image_pull_secrets
 
-      hostingProvider  = "azure"
-      publicUrl        = "https://${var.ingress_host}"
+      hostingProvider = "azure"
+      publicUrl       = "https://${var.ingress_host}"
+
+      # Sent on each status report so the Deployments Portal can link the
+      # cluster and its resource group.
+      cloud = {
+        accountId     = data.azurerm_client_config.current.subscription_id
+        region        = azurerm_resource_group.this.location
+        resourceGroup = azurerm_resource_group.this.name
+        clusterName   = module.aks.cluster_name
+      }
       trustedProxyHops = local.trusted_proxy_hops
 
       # Object storage is Azure Blob. Credentials come from Workload Identity, so

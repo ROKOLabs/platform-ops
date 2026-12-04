@@ -19,6 +19,12 @@
 locals {
   security_gateway_enabled = var.security_gateway.enabled
 
+  # The Chorus registry gateway serves the api, web and agent images only, and
+  # the security gateway pod carries no pull Secret. So with `image_registry`
+  # on the registry gateway this image still comes from Docker Hub. A
+  # deployment with its own registry pulls it from there with the others.
+  security_gateway_registry = local.registry_host == "registry.buildwithchorus.com" ? "docker.io/rokoplatform" : var.image_registry
+
   # Hosts a session in a Blocklist or Allowed hosts only project always
   # reaches: the Foundry model API, the checkpoint storage account and Entra
   # ID, which the workload identity exchanges its token with.
@@ -60,7 +66,7 @@ locals {
       {
         enabled = true
         image = {
-          repository = "${var.image_registry}/${var.image_names.security_gateway}"
+          repository = "${local.security_gateway_registry}/${var.image_names.security_gateway}"
           tag        = local.image_tag
         }
         secrets     = { storeName = "azure-key-vault" }

@@ -827,6 +827,13 @@ locals {
       highAvailability = var.high_availability
       aws              = { region = var.region }
       publicUrl        = "https://${var.ingress_host}"
+
+      # Sent on each status report so the Deployments Portal can link the
+      # cluster. The region comes from `aws` above.
+      cloud = {
+        accountId   = data.aws_caller_identity.current.account_id
+        clusterName = module.cluster.cluster_name
+      }
       trustedProxyHops = local.trusted_proxy_hops
 
       db = {

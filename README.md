@@ -92,7 +92,7 @@ local, which is why it is separate.
 
 ```hcl
 module "tf_backend" {
-  source      = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws/tf-backend?ref=1.6.17"
+  source      = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws/tf-backend?ref=1.6.18"
   bucket_name = "acme-prod-tfstate"
 }
 ```
@@ -375,7 +375,7 @@ sequenceDiagram
 
 - The chart side of the warm pool (the placeholders, the ScaledObject and the
   pre-pull DaemonSet) is in platform 0.0.24 and later. `platform_version` in
-  each module's `version.tf` pins the chart, so a deployment at `?ref=1.6.17`
+  each module's `version.tf` pins the chart, so a deployment at `?ref=1.6.18`
   or later gets both halves. An older chart ignores `api.agents.warmPool`:
   the pool and KEDA exist, agent Jobs land on the pool, and no placeholder
   renders.
@@ -617,8 +617,16 @@ such a deployment also sets `restrict_origin_to_cloudflare = false`.
 ## Pulling images through the Chorus registry
 
 `registry.buildwithchorus.com` serves the platform images and checks your
-license on every pull. Chorus gives you a deployment id and a license key when
-your deployment is enrolled. Two inputs point the module at the registry:
+license on every pull. It is the default of `image_registry`, so a deployment
+that sets nothing pulls through it. The cluster authenticates with a pull
+Secret named `roko-registry-pull`, and
+[the API delivers the license for it](#the-api-delivers-the-license-by-default).
+
+The registry serves the `api`, `web` and `agent` images. The security gateway
+image still comes from Docker Hub.
+
+A deployment can also hand the license to Terraform. Chorus gives you a
+deployment id and a license key when your deployment is enrolled:
 
 ```hcl
 image_registry = "registry.buildwithchorus.com/rokoplatform"
@@ -656,8 +664,12 @@ pull Secret without any input. The API holds the license an administrator saved
 in the app, and Chorus answers the deployment id on each status report. The
 API writes both to the license secret, and External Secrets renders
 `roko-registry-pull` from it. The license never reaches Terraform or its state
-file. `image_registry` is unchanged, so the images still come from where they
-came before.
+file.
+
+The API checks its work after each write: it signs in to the registry with the
+license and asks for the manifest of its own image. It logs
+`registry.buildwithchorus.com serves <deployment id> with its license` when
+both pass, or the reason when one does not.
 
 | Cloud | What the module adds | What the API may do |
 | --- | --- | --- |
@@ -674,9 +686,13 @@ nothing else changes.
 
 ### A new deployment
 
-Set both inputs in your root module before the first apply, with the key coming
-from a variable your secret tooling fills, never from a literal in a file you
-commit:
+A new deployment has no license saved yet, so the API has nothing to deliver
+and the first pull through the registry would be refused. Choose one:
+
+| Way | First apply | Afterwards |
+| --- | --- | --- |
+| Start on Docker Hub | Set `image_registry = "docker.io/rokoplatform"`, as the example root does | An administrator saves the license in the app. When `kubectl -n service get externalsecret roko-registry-pull` reports `SecretSynced`, and the same in `agents`, remove the line and apply |
+| Hand the license to Terraform | Set `license`, with the key coming from a variable your secret tooling fills, never from a literal in a file you commit | Nothing |
 
 ```bash
 TF_VAR_chorus_license_key="$(your-secret-tool read chorus/license)" terraform apply
@@ -691,13 +707,13 @@ kubectl -n agents get daemonset roko-agent-prepull -o jsonpath='{.spec.template.
 
 ### A deployment that already runs on Docker Hub
 
-Move it in two applies, so a pull that cannot authenticate shows up before it
-can affect the running service.
+There is nothing to do. Release 1.6.17 had the API deliver the license, and
+from this release the default of `image_registry` is the registry, so the next
+apply moves the three images. If a pull is refused, Helm rolls the release
+back and the deployment keeps running on the version it had.
 
-| Apply | Change | Check |
-| --- | --- | --- |
-| 1 | Add `license`, leave `image_registry` alone | `kubectl -n service get externalsecret roko-registry-pull` reports `SecretSynced`, and the same in `agents` |
-| 2 | Set `image_registry` to `registry.buildwithchorus.com/rokoplatform` | The rollout completes, and the pod image fields above name the registry |
+A root module that sets `image_registry = "docker.io/rokoplatform"` itself
+stays on Docker Hub until that line is removed.
 
 A node that already has the image layers pulls nothing, so a warm node hides a
 broken credential. Force one clean pull before you trust the migration:
@@ -746,6 +762,14 @@ That answer decides whether the deployment serves:
 | Does not recognize the key | Locks the same way, and the License page says the key was refused |
 | Nothing, because Chorus cannot be reached | Serves for seven more days, then locks. The lock clears by itself once a report is accepted again |
 
+Each report carries the platform version, its public URL, and where it runs:
+the hosting provider, the cloud account (AWS account id or Azure
+subscription id), the region, the Azure resource group, the cluster name and
+the API's namespace. ROKO Labs operators use these to find the deployment in
+your cloud console when they help you troubleshoot. None of them is a
+credential, and the modules set them for you. A deployment installed without
+the modules sends only the values set under `cloud` in the API chart values.
+
 A lock stops agent sessions, the API and the MCP endpoints. It is not an image
 problem, so a node that already holds the images does not keep a locked
 deployment working.
@@ -773,7 +797,7 @@ attempts, and the License page says what the failure was.
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.17"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.18"
 
   name         = "acme-prod"
   region       = "us-east-1"
@@ -801,7 +825,7 @@ module "roko" {
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.17"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.18"
 
   name         = "acme-prod"
   region       = "us-east-1"
@@ -821,7 +845,7 @@ A deployment migrating off hand-written Terraform states the names it already ha
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.17"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.18"
 
   name         = "rokolabs-dev"
   region       = "us-east-1"
@@ -853,7 +877,7 @@ The only supported override of the version constant. It changes the images, neve
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.17"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.18"
 
   name         = "rokolabs-dev"
   region       = "us-east-1"
@@ -910,7 +934,7 @@ that fail the backend's three-minute pod health check need a retry.
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.17"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.18"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1003,7 +1027,7 @@ Two rules keep this safe:
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.17"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.18"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1036,7 +1060,7 @@ the subnet, `roles_granted_by_client` moves the grant to the client; see
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.17"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.18"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1107,7 +1131,7 @@ module "roko" {
 
 | Input | Type | Default | Purpose |
 | --- | --- | --- | --- |
-| `image_registry` | string | `docker.io/rokoplatform` | Registry the chart pulls from. |
+| `image_registry` | string | `registry.buildwithchorus.com/rokoplatform` | Registry the chart pulls from. The default is the Chorus registry, which needs the pull Secret. A new deployment sets `docker.io/rokoplatform` for its first apply. See [Pulling images through the Chorus registry](#pulling-images-through-the-chorus-registry). |
 | `image_names` | object | `{}` | Repository name per image: `api`, `web`, `agent`, `security_gateway`. Defaults are Docker Hub's. |
 | `image_tag` | string | `""` | Empty means the module's own version. Set only by a lane that builds its own images. |
 | `license` | object | null | `{ deployment_id, key }`, the pair Chorus issues. Sensitive: it reaches the state file. Set it to pull through the Chorus registry, and the module writes it to the cloud secret store and has the chart render the pull Secret. See [Pulling images through the Chorus registry](#pulling-images-through-the-chorus-registry). |
@@ -1226,7 +1250,7 @@ The same shape with Azure's own names. Four names are required rather than deriv
 
 | Input | Type | Default | Purpose |
 | --- | --- | --- | --- |
-| `image_registry` | string | `docker.io/rokoplatform` | Registry the chart pulls from. |
+| `image_registry` | string | `registry.buildwithchorus.com/rokoplatform` | Registry the chart pulls from. The default is the Chorus registry, which needs the pull Secret. A new deployment sets `docker.io/rokoplatform` for its first apply. See [Pulling images through the Chorus registry](#pulling-images-through-the-chorus-registry). |
 | `image_names` | object | `{}` | Repository name per image: `api`, `web`, `agent`, `security_gateway`. |
 | `image_tag` | string | `""` | Empty means the module's own version. |
 | `license` | object | null | `{ deployment_id, key }`, the pair Chorus issues. Sensitive: it reaches the state file. Set it to pull through the Chorus registry, and the module writes it to the cloud secret store and has the chart render the pull Secret. See [Pulling images through the Chorus registry](#pulling-images-through-the-chorus-registry). |
@@ -1336,7 +1360,7 @@ To hold a deployment steady at one release, pin to the semver tag:
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.17"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.18"
   # ... rest of the configuration
 }
 ```
@@ -1347,7 +1371,7 @@ To roll back to an earlier release, change the `ref` to that semver and apply ag
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.17"  # rolled back
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.18"  # rolled back
   # ... rest of the configuration
 }
 
