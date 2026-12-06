@@ -63,9 +63,14 @@ variable "node_pools" {
 }
 
 variable "kubernetes_version" {
-  description = "EKS Kubernetes version. 1.36 leaves standard support in August 2027; a version already near its end date puts a deployment into an upgrade or into extended-support pricing shortly after it is created."
+  description = "EKS Kubernetes version, 1.36 or later: each agent session runs in its own VM through Nitro Sandboxes, which EKS Auto Mode runs from 1.36 (Chorus CR-987). 1.36 leaves standard support in August 2027; a version already near its end date puts a deployment into an upgrade or into extended-support pricing shortly after it is created."
   type        = string
   default     = "1.36"
+
+  validation {
+    condition     = tonumber(split(".", var.kubernetes_version)[1]) >= 36
+    error_message = "kubernetes_version must be 1.36 or later, the first version EKS Auto Mode runs Nitro Sandboxes on. Upgrade one minor version per apply."
+  }
 }
 
 variable "admin_principal_arns" {
@@ -298,17 +303,6 @@ variable "agent_checkpoint_expiration_days" {
   description = "Backstop expiry for checkpoint objects the backend's own cleanup and daily sweep did not remove."
   type        = number
   default     = 30
-}
-
-variable "agent_vm_isolation" {
-  description = "Run each agent session pod in its own VM through AWS Nitro Sandboxes (runtime class `isolated-sandbox`), with rootless Podman as the session's container engine in a container without `privileged`. Needs Kubernetes 1.36 or later. The agents NodePool does not change. False runs session pods on the node's runc with a privileged Docker daemon, for a region or Kubernetes version that cannot run Nitro Sandboxes (Chorus CR-987)."
-  type        = bool
-  default     = true
-
-  validation {
-    condition     = !var.agent_vm_isolation || tonumber(split(".", var.kubernetes_version)[1]) >= 36
-    error_message = "agent_vm_isolation needs kubernetes_version 1.36 or later, the first version EKS Auto Mode runs Nitro Sandboxes on. Upgrade one minor version per apply, or set agent_vm_isolation = false."
-  }
 }
 
 variable "agent_node_idle_timeout" {

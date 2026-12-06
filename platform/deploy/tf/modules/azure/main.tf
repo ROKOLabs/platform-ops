@@ -40,7 +40,6 @@ module "implementation" {
   key_vault_authorization               = var.key_vault_authorization
   key_vault_soft_delete_retention_days  = var.key_vault_soft_delete_retention_days
   extra_secrets_officer_object_ids      = var.extra_secrets_officer_object_ids
-  agent_vm_isolation                    = var.agent_vm_isolation
   agent_node_idle_timeout               = var.agent_node_idle_timeout
   agent_node_class_name                 = var.agent_node_class_name
   external_secrets_chart_version        = var.external_secrets_chart_version

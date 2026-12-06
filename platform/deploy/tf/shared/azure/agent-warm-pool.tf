@@ -12,8 +12,8 @@
 # off.
 
 #
-# Session VMs (Chorus CR-987). With agent_vm_isolation on, session pods take
-# the runtime class AKS ships for Pod Sandboxing, and the nodes need the Kata
+# Session VMs (Chorus CR-987). Session pods take the runtime class AKS ships
+# for Pod Sandboxing, and the nodes need the Kata
 # runtime: an AKSNodeClass of this module's own under NAP, because `default`
 # belongs to NAP, and the fixed pool's settings in aks/main.tf before the
 # grant. The pool sets no VM size requirement. NAP itself keeps to sizes that
@@ -22,7 +22,7 @@
 locals {
   agent_node_pool_name = "agents"
 
-  agent_runtime_class = var.agent_vm_isolation ? "kata-vm-isolation" : ""
+  agent_runtime_class = "kata-vm-isolation"
 
   # A Kata guest receives a disk emptyDir over virtio-fs, which overlay
   # refuses as its upper layer, so the Podman store is a tmpfs in the guest.
@@ -36,13 +36,13 @@ locals {
   # store and the runtime's 600Mi the agent needs 14.6Gi, which a 16 GiB
   # D4s_v5 cannot allocate. E4s_v5 has the same four CPUs and 32 GiB.
   agent_fixed_pool = {
-    vm_size          = var.agent_vm_isolation ? "Standard_E4s_v5" : "Standard_D4s_v5"
-    os_sku           = var.agent_vm_isolation ? "AzureLinux" : null
-    workload_runtime = var.agent_vm_isolation ? "KataVmIsolation" : null
+    vm_size          = "Standard_E4s_v5"
+    os_sku           = "AzureLinux"
+    workload_runtime = "KataVmIsolation"
   }
 
   # A client that names its own class keeps it, and sets the Kata fields there.
-  agent_kata_node_class = var.agent_vm_isolation && var.agent_node_class_name == "default"
+  agent_kata_node_class = var.agent_node_class_name == "default"
   agent_node_class_name = local.agent_kata_node_class ? local.agent_node_pool_name : var.agent_node_class_name
 
   agent_node_pool_values = merge(
@@ -59,22 +59,15 @@ locals {
   )
 
   # Merged into the API's chart values in main.tf.
-  agent_warm_pool_chart_values = merge(
-    {
-      nodePool = local.agent_node_pool_name
-      warmPool = merge(
-        { enabled = local.nap },
-        var.agent_vm_isolation ? { memory = local.agent_placeholder_memory } : {},
-      )
-    },
-    # Two maps, because one conditional map would turn the number into a string.
-    var.agent_vm_isolation ? { runtimeClassName = local.agent_runtime_class } : {},
-    var.agent_vm_isolation ? { containerStoreMemoryGib = local.agent_container_store_memory_gib } : {},
-    # In its own VM the session runs rootless Podman as the image's `node`
-    # user, as on AWS, so only the init container that prepares the guest is
-    # privileged. Without the VM it keeps its privileged Docker daemon.
-    var.agent_vm_isolation ? { containerEngine = "podman" } : {},
-  )
+  agent_warm_pool_chart_values = {
+    nodePool = local.agent_node_pool_name
+    warmPool = {
+      enabled = local.nap
+      memory  = local.agent_placeholder_memory
+    }
+    runtimeClassName        = local.agent_runtime_class
+    containerStoreMemoryGib = local.agent_container_store_memory_gib
+  }
 }
 
 resource "helm_release" "agent_node_pool" {

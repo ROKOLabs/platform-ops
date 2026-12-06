@@ -40,7 +40,6 @@ module "implementation" {
   agent_checkpoint_prefix            = var.agent_checkpoint_prefix
   agent_checkpoint_expiration_days   = var.agent_checkpoint_expiration_days
   agent_node_idle_timeout            = var.agent_node_idle_timeout
-  agent_vm_isolation                 = var.agent_vm_isolation
   keda_chart_version                 = var.keda_chart_version
   monthly_budget_usd                 = var.monthly_budget_usd
   budget_notify_emails               = var.budget_notify_emails

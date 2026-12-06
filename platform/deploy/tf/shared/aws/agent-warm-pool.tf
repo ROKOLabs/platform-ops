@@ -25,7 +25,7 @@ locals {
   # Session VMs (Chorus CR-987). The runtime class is the one EKS Auto Mode
   # ships for Nitro Sandboxes. The NodePool is unchanged: the RuntimeClass's
   # own scheduling rules make Auto Mode launch a node that can run it.
-  agent_runtime_class = var.agent_vm_isolation ? "isolated-sandbox" : ""
+  agent_runtime_class = "isolated-sandbox"
 
   # Nitro caps each sandbox at 100 Mbps and 1500 packets a second of network,
   # and at 400 Mbps and 1500 operations a second of scratch disk, unless the
@@ -53,21 +53,15 @@ locals {
   }
 
   # Merged into the API's chart values in main.tf.
-  agent_warm_pool_chart_values = merge(
-    {
-      nodePool = local.agent_node_pool_name
-      warmPool = { enabled = true }
-    },
-    var.agent_vm_isolation ? { runtimeClassName = local.agent_runtime_class } : {},
-    var.agent_vm_isolation ? { podAnnotations = local.agent_sandbox_annotations } : {},
+  agent_warm_pool_chart_values = {
+    nodePool         = local.agent_node_pool_name
+    warmPool         = { enabled = true }
+    runtimeClassName = local.agent_runtime_class
+    podAnnotations   = local.agent_sandbox_annotations
     # A sandbox reports no disk use to the kubelet, so the session host
     # reports its own full disk.
-    var.agent_vm_isolation ? { fullDiskRestart = true } : {},
-    # In its own VM the session runs rootless Podman as the image's `node`
-    # user, so only the init container that raises the guest's user namespace
-    # limit is privileged. Without the VM it keeps its privileged Docker daemon.
-    var.agent_vm_isolation ? { containerEngine = "podman" } : {},
-  )
+    fullDiskRestart = true
+  }
 }
 
 resource "helm_release" "agent_node_pool" {
