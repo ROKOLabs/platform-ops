@@ -25,16 +25,12 @@ locals {
   agent_runtime_class = "kata-vm-isolation"
 
   # A Kata guest receives a disk emptyDir over virtio-fs, which overlay
-  # refuses as its upper layer, so the Podman store is a tmpfs in the guest.
-  # Kata sizes the guest from the pod's memory limit, so each session pod and
-  # each placeholder asks for this much on top of the 8Gi default template.
-  agent_container_store_memory_gib = 6
-  agent_placeholder_memory         = "${8 + local.agent_container_store_memory_gib}Gi"
+  # refuses as its upper layer, so the init container loop-mounts an ext4
+  # image file kept on that emptyDir as the Podman store.
+  agent_container_store = "loop"
 
   # The fixed pool before the subnet grant (aks/main.tf): one three-CPU, 8Gi
-  # agent per node. AKS Pod Sandboxing runs only on Azure Linux. With the 6Gi
-  # store and the runtime's 600Mi the agent needs 14.6Gi, which a 16 GiB
-  # D4s_v5 cannot allocate. E4s_v5 has the same four CPUs and 32 GiB.
+  # agent per node. AKS Pod Sandboxing runs only on Azure Linux.
   agent_fixed_pool = {
     vm_size          = "Standard_E4s_v5"
     os_sku           = "AzureLinux"
@@ -60,13 +56,10 @@ locals {
 
   # Merged into the API's chart values in main.tf.
   agent_warm_pool_chart_values = {
-    nodePool = local.agent_node_pool_name
-    warmPool = {
-      enabled = local.nap
-      memory  = local.agent_placeholder_memory
-    }
-    runtimeClassName        = local.agent_runtime_class
-    containerStoreMemoryGib = local.agent_container_store_memory_gib
+    nodePool         = local.agent_node_pool_name
+    warmPool         = { enabled = local.nap }
+    runtimeClassName = local.agent_runtime_class
+    containerStore   = local.agent_container_store
   }
 }
 

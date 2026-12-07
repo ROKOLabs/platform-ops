@@ -92,7 +92,7 @@ local, which is why it is separate.
 
 ```hcl
 module "tf_backend" {
-  source      = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws/tf-backend?ref=1.6.25"
+  source      = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws/tf-backend?ref=1.6.28"
   bucket_name = "acme-prod-tfstate"
 }
 ```
@@ -375,7 +375,7 @@ sequenceDiagram
 
 - The chart side of the warm pool (the placeholders, the ScaledObject and the
   pre-pull DaemonSet) is in platform 0.0.24 and later. `platform_version` in
-  each module's `version.tf` pins the chart, so a deployment at `?ref=1.6.25`
+  each module's `version.tf` pins the chart, so a deployment at `?ref=1.6.28`
   or later gets both halves. An older chart ignores `api.agents.warmPool`:
   the pool and KEDA exist, agent Jobs land on the pool, and no placeholder
   renders.
@@ -427,8 +427,8 @@ The agent image has no Docker.
   time, so a busy node runs about half its vCPUs of sandbox work.
 - Nitro reports a sandbox's disk use as zero, so Kubernetes never evicts a
   session for disk. The session host checks its own disk after each tool
-  call. With less than 256 MiB free it exits, and the session restarts from
-  its last checkpoint with twice the disk, up to 32 GiB.
+  call. With less than 256 MiB free it exits, and the session fails. A
+  member raises its disk and resumes it from its last checkpoint.
 - Nitro's own limits are 100 Mbps and 1500 disk operations a second for each
   sandbox, which slows image pulls and package installs. The module raises
   them through `sandbox.amazonaws.com/*` annotations on the session pods. The
@@ -452,17 +452,17 @@ without `privileged`, and rootless Podman runs its containers, as on AWS.
 | `kubernetes_version` | 1.32 or later, or the plan fails |
 | Agent nodes with NAP | Azure Linux with the Kata runtime, from the `AKSNodeClass` named `agents`, which the module creates |
 | Fixed `agents` pool, before the subnet grant | `Standard_E4s_v5`, Azure Linux, `KataVmIsolation` |
-| Container store | 6 GiB of memory in the VM |
-| Session pod memory | The session's size plus 6Gi, plus 600Mi for the runtime |
+| Container store | An ext4 image file on the pod's disk, loop-mounted in the VM, as large as the pod's disk |
+| Session pod memory | The session's size, plus 600Mi for the runtime |
 
 - A Kata VM receives the pod's disk volumes over a shared file system that
-  the `overlay` storage driver cannot use, so the Podman store is memory.
-  Images and build layers above 6 GiB get "no space left on device". A session
-  keeps the memory size its project chose.
+  the `overlay` storage driver cannot use. The Podman store is therefore an
+  ext4 file system in a sparse image file on that disk, which the VM mounts
+  itself. Images, build layers and the workspace share the pod's disk, as on
+  AWS.
 - A privileged init container raises the guest's `user.max_user_namespaces`,
-  which rootless Podman needs, and caps the store at 6 GiB, because Kata
-  ignores the volume's size limit. Its privilege reaches only the session's
-  own VM.
+  which rootless Podman needs, and creates and loop-mounts the store's image.
+  Its privilege reaches only the session's own VM.
 - `docker`, `docker compose` and the Docker API run on rootless Podman, with
   no Docker Engine. The init container gives the session `/dev/net/tun`, so
   each container gets a network of its own and `-p`, Compose service names and
@@ -810,7 +810,7 @@ attempts, and the License page says what the failure was.
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.25"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.28"
 
   name         = "acme-prod"
   region       = "us-east-1"
@@ -838,7 +838,7 @@ module "roko" {
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.25"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.28"
 
   name         = "acme-prod"
   region       = "us-east-1"
@@ -858,7 +858,7 @@ A deployment migrating off hand-written Terraform states the names it already ha
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.25"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.28"
 
   name         = "rokolabs-dev"
   region       = "us-east-1"
@@ -890,7 +890,7 @@ The only supported override of the version constant. It changes the images, neve
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.25"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.28"
 
   name         = "rokolabs-dev"
   region       = "us-east-1"
@@ -947,7 +947,7 @@ that fail the backend's three-minute pod health check need a retry.
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.25"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.28"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1040,7 +1040,7 @@ Two rules keep this safe:
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.25"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.28"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1073,7 +1073,7 @@ the subnet, `roles_granted_by_client` moves the grant to the client; see
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.25"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.28"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1371,7 +1371,7 @@ To hold a deployment steady at one release, pin to the semver tag:
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.25"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.28"
   # ... rest of the configuration
 }
 ```
@@ -1382,7 +1382,7 @@ To roll back to an earlier release, change the `ref` to that semver and apply ag
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.25"  # rolled back
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.28"  # rolled back
   # ... rest of the configuration
 }
 
