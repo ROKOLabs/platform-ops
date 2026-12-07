@@ -92,7 +92,7 @@ local, which is why it is separate.
 
 ```hcl
 module "tf_backend" {
-  source      = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws/tf-backend?ref=1.6.24"
+  source      = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws/tf-backend?ref=1.6.25"
   bucket_name = "acme-prod-tfstate"
 }
 ```
@@ -375,7 +375,7 @@ sequenceDiagram
 
 - The chart side of the warm pool (the placeholders, the ScaledObject and the
   pre-pull DaemonSet) is in platform 0.0.24 and later. `platform_version` in
-  each module's `version.tf` pins the chart, so a deployment at `?ref=1.6.24`
+  each module's `version.tf` pins the chart, so a deployment at `?ref=1.6.25`
   or later gets both halves. An older chart ignores `api.agents.warmPool`:
   the pool and KEDA exist, agent Jobs land on the pool, and no placeholder
   renders.
@@ -416,9 +416,12 @@ The agent image has no Docker.
 - `docker`, `docker compose` and the Docker API run on rootless Podman, with
   no Docker Engine. The init container gives the session `/dev/net/tun`, so
   each container gets a network of its own and `-p`, Compose service names and
-  Testcontainers work. Containers get no memory or CPU limit of their own, and
-  Buildx does not work. The session has no root and cannot install system
-  packages.
+  Testcontainers work. It also mounts an unmasked `/proc`, which the kernel
+  requires before rootless Podman can give each container a `/proc` of its
+  own. The session host runs container healthchecks, which Podman would
+  otherwise leave to systemd. Containers get no memory or CPU limit of their
+  own, and Buildx does not work. The session has no root and cannot install
+  system packages.
 - The `agents` NodePool does not change. On an instance type with two
   threads per core, Nitro never runs two sandboxes on one core at the same
   time, so a busy node runs about half its vCPUs of sandbox work.
@@ -463,11 +466,12 @@ without `privileged`, and rootless Podman runs its containers, as on AWS.
 - `docker`, `docker compose` and the Docker API run on rootless Podman, with
   no Docker Engine. The init container gives the session `/dev/net/tun`, so
   each container gets a network of its own and `-p`, Compose service names and
-  Testcontainers work. Containers get no memory or CPU limit of their own, and
-  Buildx does not work. The session has no root and cannot install system
-  packages.
-- No AKS cluster has run this setup. The Nitro Sandboxes setup on AWS is the
-  one that was measured.
+  Testcontainers work. It also mounts an unmasked `/proc`, which the kernel
+  requires before rootless Podman can give each container a `/proc` of its
+  own. The session host runs container healthchecks, which Podman would
+  otherwise leave to systemd. Containers get no memory or CPU limit of their
+  own, and Buildx does not work. The session has no root and cannot install
+  system packages.
 - The first apply with session VMs replaces the agent nodes.
   With NAP, new sessions start on new Azure Linux nodes and running sessions
   finish on the old ones. Before the subnet grant, the apply replaces the
@@ -806,7 +810,7 @@ attempts, and the License page says what the failure was.
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.24"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.25"
 
   name         = "acme-prod"
   region       = "us-east-1"
@@ -834,7 +838,7 @@ module "roko" {
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.24"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.25"
 
   name         = "acme-prod"
   region       = "us-east-1"
@@ -854,7 +858,7 @@ A deployment migrating off hand-written Terraform states the names it already ha
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.24"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.25"
 
   name         = "rokolabs-dev"
   region       = "us-east-1"
@@ -886,7 +890,7 @@ The only supported override of the version constant. It changes the images, neve
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.24"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.25"
 
   name         = "rokolabs-dev"
   region       = "us-east-1"
@@ -943,7 +947,7 @@ that fail the backend's three-minute pod health check need a retry.
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.24"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.25"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1036,7 +1040,7 @@ Two rules keep this safe:
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.24"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.25"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1069,7 +1073,7 @@ the subnet, `roles_granted_by_client` moves the grant to the client; see
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.24"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.25"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1367,7 +1371,7 @@ To hold a deployment steady at one release, pin to the semver tag:
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.24"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.25"
   # ... rest of the configuration
 }
 ```
@@ -1378,7 +1382,7 @@ To roll back to an earlier release, change the `ref` to that semver and apply ag
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.24"  # rolled back
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.25"  # rolled back
   # ... rest of the configuration
 }
 
