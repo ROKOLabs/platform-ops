@@ -428,8 +428,9 @@ data "aws_iam_policy_document" "pods_assume" {
 # Least privilege: PutObject to sign uploads, GetObject to sign downloads and to
 # HEAD-confirm. Listed artifacts and prototypes are soft deleted. The hard
 # deletes are session attachments: images, and files a session message carries,
-# which live under artifact keys. DeleteObject covers those two prefixes, and
-# prototype keys stay out of it.
+# which live under artifact keys, and the staged `uploads/<id>/trace.zip` of a
+# UI trace once it is copied to its artifact key. DeleteObject covers those
+# three prefixes, and prototype keys stay out of it.
 data "aws_iam_policy_document" "api_uploads" {
   statement {
     actions   = ["s3:PutObject", "s3:GetObject"]
@@ -441,6 +442,7 @@ data "aws_iam_policy_document" "api_uploads" {
     resources = [
       "${aws_s3_bucket.uploads.arn}/projects/*/images/*",
       "${aws_s3_bucket.uploads.arn}/projects/*/artifacts/*",
+      "${aws_s3_bucket.uploads.arn}/uploads/*",
     ]
   }
 }
