@@ -300,7 +300,7 @@ variable "agent_checkpoint_prefix" {
 }
 
 variable "agent_checkpoint_expiration_days" {
-  description = "Backstop expiry for checkpoint objects the backend's own cleanup and daily sweep did not remove."
+  description = "Days after which a checkpoint object expires. Session disk chunks are refreshed every 2 days while a session runs, so an idle session can resume for this many days less 2."
   type        = number
   default     = 30
 }

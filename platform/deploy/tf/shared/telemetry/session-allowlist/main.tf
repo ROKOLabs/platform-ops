@@ -30,7 +30,7 @@ locals {
   no_source   = "resource.attributes[\"${local.source_key}\"] == nil"
 
   span_names         = ["agent.run", "agent.tool", "agent.checkpoint"]
-  allowed_attributes = ["tool", "outcome", "trigger", "roko.agent.runtime", "roko.session.id"]
+  allowed_attributes = ["tool", "outcome", "trigger", "mode", "roko.agent.runtime", "roko.session.id"]
   allowed_resource   = ["service.name", "roko.agent.runtime", "roko.session.id"]
 
   # An event name is a short snake_case word, so it cannot carry a URL or a path.

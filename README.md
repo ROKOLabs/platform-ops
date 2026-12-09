@@ -92,7 +92,7 @@ local, which is why it is separate.
 
 ```hcl
 module "tf_backend" {
-  source      = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws/tf-backend?ref=1.6.29"
+  source      = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws/tf-backend?ref=1.6.30"
   bucket_name = "acme-prod-tfstate"
 }
 ```
@@ -375,7 +375,7 @@ sequenceDiagram
 
 - The chart side of the warm pool (the placeholders, the ScaledObject and the
   pre-pull DaemonSet) is in platform 0.0.24 and later. `platform_version` in
-  each module's `version.tf` pins the chart, so a deployment at `?ref=1.6.29`
+  each module's `version.tf` pins the chart, so a deployment at `?ref=1.6.30`
   or later gets both halves. An older chart ignores `api.agents.warmPool`:
   the pool and KEDA exist, agent Jobs land on the pool, and no placeholder
   renders.
@@ -419,9 +419,13 @@ The agent image has no Docker.
   Testcontainers work. It also mounts an unmasked `/proc`, which the kernel
   requires before rootless Podman can give each container a `/proc` of its
   own. The session host runs container healthchecks, which Podman would
-  otherwise leave to systemd. Containers get no memory or CPU limit of their
-  own, and Buildx does not work. The session has no root and cannot install
-  system packages.
+  otherwise leave to systemd. Docker's DNS address, `127.0.0.11`, answers in
+  every container on a Compose or user-defined network. Containers get no
+  memory or CPU limit of their own, so `docker pause` does not work, and
+  Buildx does not work. The session has no root and cannot install system
+  packages. The agent image builds Podman 5.8 from source, because Debian 13
+  ships 5.4, whose Docker API broke Compose healthchecks with spaces in an
+  argument.
 - The `agents` NodePool does not change. On an instance type with two
   threads per core, Nitro never runs two sandboxes on one core at the same
   time, so a busy node runs about half its vCPUs of sandbox work.
@@ -429,6 +433,15 @@ The agent image has no Docker.
   session for disk. The session host checks its own disk after each tool
   call. With less than 256 MiB free it exits, and the session fails. A
   member raises its disk and resumes it from its last checkpoint.
+- A session's disk is an ext4 image that the `snapshotter` sidecar restores
+  lazily from its checkpoints: the session starts within seconds however many
+  files it holds, and the rest of the disk arrives in the background. A
+  checkpoint uploads only the 16 MiB chunks the session changed and freezes
+  the filesystem for well under a second. The sidecar adds 250m CPU and
+  512Mi memory to every session pod. `AGENT_DISK_IMAGE=false` on the API
+  keeps the tar checkpoints instead. A checkpoint copies each chunk object
+  older than 2 days onto itself, which restarts its age, so an idle session
+  can resume for the bucket's expiry less 2 days.
 - Nitro's own limits are 100 Mbps and 1500 disk operations a second for each
   sandbox, which slows image pulls and package installs. The module raises
   them through `sandbox.amazonaws.com/*` annotations on the session pods. The
@@ -469,9 +482,20 @@ without `privileged`, and rootless Podman runs its containers, as on AWS.
   Testcontainers work. It also mounts an unmasked `/proc`, which the kernel
   requires before rootless Podman can give each container a `/proc` of its
   own. The session host runs container healthchecks, which Podman would
-  otherwise leave to systemd. Containers get no memory or CPU limit of their
-  own, and Buildx does not work. The session has no root and cannot install
-  system packages.
+  otherwise leave to systemd. Docker's DNS address, `127.0.0.11`, answers in
+  every container on a Compose or user-defined network. Containers get no
+  memory or CPU limit of their own, so `docker pause` does not work, and
+  Buildx does not work. The session has no root and cannot install system
+  packages.
+- A session's disk is an ext4 image that the `snapshotter` sidecar restores
+  lazily from its checkpoints and mounts in the VM, as on AWS. A Kata VM
+  reaches Blob Storage at about 80 MB/s, so a large disk takes a minute to
+  arrive in full, while the session starts within seconds. The sidecar adds
+  250m CPU and 512Mi memory to every session pod. `AGENT_DISK_IMAGE=false`
+  on the API keeps the tar checkpoints instead.
+- The Kata guest kernel cannot run 32-bit programs, such as Wine's. The init
+  container registers the agent image's i386 emulator for them, so they run,
+  more slowly than natively.
 - The first apply with session VMs replaces the agent nodes.
   With NAP, new sessions start on new Azure Linux nodes and running sessions
   finish on the old ones. Before the subnet grant, the apply replaces the
@@ -810,7 +834,7 @@ attempts, and the License page says what the failure was.
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.29"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.30"
 
   name         = "acme-prod"
   region       = "us-east-1"
@@ -838,7 +862,7 @@ module "roko" {
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.29"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.30"
 
   name         = "acme-prod"
   region       = "us-east-1"
@@ -858,7 +882,7 @@ A deployment migrating off hand-written Terraform states the names it already ha
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.29"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.30"
 
   name         = "rokolabs-dev"
   region       = "us-east-1"
@@ -890,7 +914,7 @@ The only supported override of the version constant. It changes the images, neve
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.29"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.30"
 
   name         = "rokolabs-dev"
   region       = "us-east-1"
@@ -947,7 +971,7 @@ that fail the backend's three-minute pod health check need a retry.
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.29"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.30"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1040,7 +1064,7 @@ Two rules keep this safe:
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.29"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.30"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1073,7 +1097,7 @@ the subnet, `roles_granted_by_client` moves the grant to the client; see
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.29"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.30"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1171,7 +1195,7 @@ Every name defaults to one derived from `name`, which is what a new deployment w
 | `artifact_cors_origins` | list(string) | `[]` | Browser origins allowed to PUT/GET the uploads bucket through presigned URLs. Empty means `https://<ingress_host>` alone. |
 | `agent_bedrock_model_arns` | list(string) | any model in the account | Bedrock model and inference-profile ARNs the agent and API roles may invoke. |
 | `agent_checkpoint_prefix` | string | `sessions` | Key prefix session checkpoints are written under. Must match roko-api's `CHECKPOINT_PREFIX` (`sessions`). Both IAM grants are scoped to it. |
-| `agent_checkpoint_expiration_days` | number | `30` | Backstop expiry for checkpoint objects the backend's own cleanup missed. |
+| `agent_checkpoint_expiration_days` | number | `30` | Days after which a checkpoint object expires. An idle session can resume for this many days less 2. |
 | `agent_node_idle_timeout` | string | `30s` | How long an empty node on the agents NodePool stays up, as a Karpenter duration. |
 
 ### Budget and tagging
@@ -1371,7 +1395,7 @@ To hold a deployment steady at one release, pin to the semver tag:
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.29"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.30"
   # ... rest of the configuration
 }
 ```
@@ -1382,7 +1406,7 @@ To roll back to an earlier release, change the `ref` to that semver and apply ag
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.29"  # rolled back
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.30"  # rolled back
   # ... rest of the configuration
 }
 

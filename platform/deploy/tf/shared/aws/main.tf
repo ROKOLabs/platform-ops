@@ -368,9 +368,11 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "checkpoints" {
   }
 }
 
-# The backend deletes a run's archives when it reaches a terminal state and a
-# daily sweep catches the rest; this expiry is the backstop for anything both
-# miss. The bucket is unversioned, so an expiry is a real delete.
+# Checkpoints expire this many days after they are written. A session's disk
+# checkpoint references chunk objects written earlier, so the snapshotter
+# sidecar copies each chunk older than 2 days onto itself at a checkpoint,
+# which restarts its age: an idle session keeps its newest checkpoint for the
+# expiry less 2 days. The bucket is unversioned, so an expiry is a real delete.
 resource "aws_s3_bucket_lifecycle_configuration" "checkpoints" {
   bucket = aws_s3_bucket.checkpoints.id
 
@@ -443,9 +445,8 @@ data "aws_iam_policy_document" "api_uploads" {
   }
 }
 
-# The API only ever removes checkpoints: it deletes a run's archives when the run
-# reaches a terminal state, and the daily sweep clears the rest. Writing is the
-# pod's job, so there is no PutObject here.
+# The API reads and deletes checkpoints; writing them is the pod's job, so
+# there is no PutObject here.
 data "aws_iam_policy_document" "api_checkpoints" {
   statement {
     actions   = ["s3:GetObject", "s3:DeleteObject"]
