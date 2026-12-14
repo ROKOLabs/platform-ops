@@ -224,6 +224,12 @@ variable "image_pull_secret_name" {
   default     = ""
 }
 
+variable "chart_path" {
+  description = "Local chart directory or archive. Empty uses the published chart of this module's release."
+  type        = string
+  default     = ""
+}
+
 variable "chart_values" {
   description = "Chart values merged over the values the module computes. The merge is deep."
   type        = any

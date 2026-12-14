@@ -92,7 +92,7 @@ local, which is why it is separate.
 
 ```hcl
 module "tf_backend" {
-  source      = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws/tf-backend?ref=1.6.33"
+  source      = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws/tf-backend?ref=1.6.34"
   bucket_name = "acme-prod-tfstate"
 }
 ```
@@ -375,7 +375,7 @@ sequenceDiagram
 
 - The chart side of the warm pool (the placeholders, the ScaledObject and the
   pre-pull DaemonSet) is in platform 0.0.24 and later. `platform_version` in
-  each module's `version.tf` pins the chart, so a deployment at `?ref=1.6.33`
+  each module's `version.tf` pins the chart, so a deployment at `?ref=1.6.34`
   or later gets both halves. An older chart ignores `api.agents.warmPool`:
   the pool and KEDA exist, agent Jobs land on the pool, and no placeholder
   renders.
@@ -397,35 +397,30 @@ sequenceDiagram
 
 On AWS each agent Job runs in its own VM with its own kernel, through AWS
 Nitro Sandboxes. In the VM the session runs as the agent image's `node` user
-in a container without `privileged`, and rootless Podman runs its containers.
-The agent image has no Docker.
+in a container without `privileged`, and rootless Docker runs its containers.
 
 | Setting | Value |
 | --- | --- |
 | Session pod `runtimeClassName` | `isolated-sandbox` |
-| Container engine in the session | Rootless Podman, session container not privileged |
+| Pre-pull DaemonSet `runtimeClassName` | `isolated-sandbox`, one sandbox and 128Mi of memory on each agent node |
+| Container engine in the session | Rootless Docker, session container not privileged |
 | Admission policy `roko-agent-runtime-class` | Refuses a privileged pod in `agents` without the runtime class |
 | `kubernetes_version` | 1.36 or later, or the plan fails |
 | Session pod network limit | 1 Gbps and 15000 packets a second, each way |
 | Session pod scratch disk limit | 1000 Mbps (125 MB/s) and 3000 operations a second |
 
 - A Nitro Sandbox guest starts with `user.max_user_namespaces` at 0, and
-  rootless Podman needs a user namespace. A privileged init container raises
+  rootless Docker needs user namespaces. A privileged init container raises
   the limit before the session starts. Its privilege reaches only the
   session's own VM.
-- `docker`, `docker compose` and the Docker API run on rootless Podman, with
-  no Docker Engine. The init container gives the session `/dev/net/tun`, so
+- Docker Engine runs rootless inside the session, through RootlessKit, with
+  Buildx and Compose. The init container gives the session `/dev/net/tun`, so
   each container gets a network of its own and `-p`, Compose service names and
   Testcontainers work. It also mounts an unmasked `/proc`, which the kernel
-  requires before rootless Podman can give each container a `/proc` of its
-  own. The session host runs container healthchecks, which Podman would
-  otherwise leave to systemd. Docker's DNS address, `127.0.0.11`, answers in
-  every container on a Compose or user-defined network. Containers get no
-  memory or CPU limit of their own, so `docker pause` does not work, and
-  Buildx does not work. The session has no root and cannot install system
-  packages. The agent image builds Podman 5.8 from source, because Debian 13
-  ships 5.4, whose Docker API broke Compose healthchecks with spaces in an
-  argument.
+  requires before a container can get a `/proc` of its own, and which makes
+  `/proc/sys` writable for dockerd. Containers get no memory or CPU limit of
+  their own, so `docker pause` does not work. The session has no root and
+  cannot install system packages.
 - The `agents` NodePool does not change. On an instance type with two
   threads per core, Nitro never runs two sandboxes on one core at the same
   time, so a busy node runs about half its vCPUs of sandbox work.
@@ -455,12 +450,12 @@ The agent image has no Docker.
 On Azure each agent Job runs in its own VM with its own kernel, through AKS
 Pod Sandboxing, which runs the pod in a Kata Containers VM nested in the node.
 In the VM the session runs as the agent image's `node` user in a container
-without `privileged`, and rootless Podman runs its containers, as on AWS.
+without `privileged`, and rootless Docker runs its containers, as on AWS.
 
 | Setting | Value |
 | --- | --- |
 | Session pod `runtimeClassName` | `kata-vm-isolation` |
-| Container engine in the session | Rootless Podman, session container not privileged |
+| Container engine in the session | Rootless Docker, session container not privileged |
 | Admission policy `roko-agent-runtime-class` | Refuses a privileged pod in `agents` without the runtime class |
 | `kubernetes_version` | 1.32 or later, or the plan fails |
 | Agent nodes with NAP | Azure Linux with the Kata runtime, from the `AKSNodeClass` named `agents`, which the module creates |
@@ -469,24 +464,17 @@ without `privileged`, and rootless Podman runs its containers, as on AWS.
 | Session pod memory | The session's size, plus 600Mi for the runtime |
 
 - A Kata VM receives the pod's disk volumes over a shared file system that
-  the `overlay` storage driver cannot use. The Podman store is therefore an
+  the `overlay` storage driver cannot use. The Docker store is therefore an
   ext4 file system in a sparse image file on that disk, which the VM mounts
   itself. Images, build layers and the workspace share the pod's disk, as on
   AWS.
 - A privileged init container raises the guest's `user.max_user_namespaces`,
-  which rootless Podman needs, and creates and loop-mounts the store's image.
+  which rootless Docker needs, and creates and loop-mounts the store's image.
   Its privilege reaches only the session's own VM.
-- `docker`, `docker compose` and the Docker API run on rootless Podman, with
-  no Docker Engine. The init container gives the session `/dev/net/tun`, so
-  each container gets a network of its own and `-p`, Compose service names and
-  Testcontainers work. It also mounts an unmasked `/proc`, which the kernel
-  requires before rootless Podman can give each container a `/proc` of its
-  own. The session host runs container healthchecks, which Podman would
-  otherwise leave to systemd. Docker's DNS address, `127.0.0.11`, answers in
-  every container on a Compose or user-defined network. Containers get no
-  memory or CPU limit of their own, so `docker pause` does not work, and
-  Buildx does not work. The session has no root and cannot install system
-  packages.
+- Docker Engine runs rootless inside the session, as on AWS. The init
+  container gives the session `/dev/net/tun` and an unmasked `/proc`.
+  Containers get no memory or CPU limit of their own, so `docker pause` does
+  not work. The session has no root and cannot install system packages.
 - A session's disk is an ext4 image that the `snapshotter` sidecar restores
   lazily from its checkpoints and mounts in the VM, as on AWS. A Kata VM
   reaches Blob Storage at about 80 MB/s, so a large disk takes a minute to
@@ -514,14 +502,19 @@ without `privileged`, and rootless Podman runs its containers, as on AWS.
 
 The security gateway is a proxy that agent sessions reach the internet
 through. It holds every project's network rules and refuses a connection
-with 403 before any TLS. Each project's operators choose its mode on the
-project's **Network access** page:
+with 403 before any TLS. Each project's members choose its mode on the
+project's **Network access** page. An agent session cannot change it.
 
 | Mode | What a session can reach |
 | --- | --- |
 | Off | Any public host and port |
-| Blocklist | Any host except the built-in default blocklist and the hosts the operator blocks |
-| Allowed hosts only | The platform's own hosts and the hosts the operator lists |
+| Blocklist | Any host on any port, except the built-in default blocklist and the hosts the project blocks. The project can unblock a host on the default blocklist. |
+| Allowed hosts only | The hosts the project lists, the platform's own hosts and the project's model provider, on ports 80 and 443. The project can open another port for one host, and block one host inside a listed wildcard. |
+
+The gateway checks a session's own internet traffic. Calls the platform
+makes for a session through a connector, such as a Slack or Notion tool, go
+direct and are not checked, so choose a project's connectors with that in
+mind.
 
 Every mode refuses internal addresses: private networks, `127.0.0.0/8`,
 `169.254.0.0/16` (cloud metadata), `100.64.0.0/10` and `0.0.0.0/8`. Sessions
@@ -585,9 +578,9 @@ events stay in your cluster and in the log system you choose.
 | `reason` | Meaning |
 | --- | --- |
 | `default-blocklist`, `threat-list` | The host is on the built-in blocklist or a configured threat feed |
-| `deny-list` | The project's operator blocked the host |
+| `deny-list` | A member of the project blocked the host |
 | `default-deny` | Allowed hosts only, and the host is not listed |
-| `port-not-allowed` | A port other than 80 or 443 with no port exception |
+| `port-not-allowed` | Allowed hosts only, and a port other than 80 or 443 with no port exception |
 | `internal-address` | The host resolves to an internal address |
 | `dns-failure` | The name does not resolve |
 | `revoked-token` | The session has ended |
@@ -619,8 +612,8 @@ affected. Set `telemetry = { enabled = false }` to opt out instead.
 
 **Upgrade from a release with `agent_vm_isolation`.** Remove the line from
 your module block: Terraform refuses the argument. Every deployment now runs
-sessions in their own VM with rootless Podman, and the agent image has no
-Docker. A deployment that set `agent_vm_isolation = false` first upgrades
+sessions in their own VM with rootless Docker, and no session runs Docker as
+root on the node. A deployment that set `agent_vm_isolation = false` first upgrades
 `kubernetes_version` to 1.36 on AWS or 1.32 on Azure, and its next apply
 replaces the agent nodes as [Session VMs on AWS](#session-vms-on-aws) and
 [Session VMs on Azure](#session-vms-on-azure) describe.
@@ -834,7 +827,7 @@ attempts, and the License page says what the failure was.
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.33"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.34"
 
   name         = "acme-prod"
   region       = "us-east-1"
@@ -862,7 +855,7 @@ module "roko" {
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.33"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.34"
 
   name         = "acme-prod"
   region       = "us-east-1"
@@ -882,7 +875,7 @@ A deployment migrating off hand-written Terraform states the names it already ha
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.33"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.34"
 
   name         = "rokolabs-dev"
   region       = "us-east-1"
@@ -914,7 +907,7 @@ The only supported override of the version constant. It changes the images, neve
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.33"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.34"
 
   name         = "rokolabs-dev"
   region       = "us-east-1"
@@ -971,7 +964,7 @@ that fail the backend's three-minute pod health check need a retry.
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.33"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.34"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1064,7 +1057,7 @@ Two rules keep this safe:
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.33"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.34"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1097,7 +1090,7 @@ the subnet, `roles_granted_by_client` moves the grant to the client; see
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.33"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.34"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1395,7 +1388,7 @@ To hold a deployment steady at one release, pin to the semver tag:
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.33"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.34"
   # ... rest of the configuration
 }
 ```
@@ -1406,7 +1399,7 @@ To roll back to an earlier release, change the `ref` to that semver and apply ag
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.33"  # rolled back
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.34"  # rolled back
   # ... rest of the configuration
 }
 

@@ -61,6 +61,9 @@ locals {
     # A sandbox reports no disk use to the kubelet, so the session host
     # reports its own full disk.
     fullDiskRestart = true
+    # The first sandbox to start an image on a node waits about 40 s, so the
+    # pre-pull pods start it in a sandbox before a session does.
+    prepull = { runtimeClassName = local.agent_runtime_class }
   }
 }
 

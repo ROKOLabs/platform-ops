@@ -26,7 +26,7 @@ locals {
 
   # A Kata guest receives a disk emptyDir over virtio-fs, which overlay
   # refuses as its upper layer, so the init container loop-mounts an ext4
-  # image file kept on that emptyDir as the Podman store.
+  # image file kept on that emptyDir as the Docker store.
   agent_container_store = "loop"
 
   # The fixed pool before the subnet grant (aks/main.tf): one three-CPU, 8Gi

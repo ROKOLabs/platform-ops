@@ -618,9 +618,9 @@ locals {
 
 resource "helm_release" "platform" {
   name       = "roko-platform"
-  repository = "oci://registry-1.docker.io/rokoplatform"
-  chart      = "roko-platform"
-  version    = local.platform_version
+  repository = var.chart_path == "" ? "oci://registry-1.docker.io/rokoplatform" : null
+  chart      = var.chart_path == "" ? "roko-platform" : var.chart_path
+  version    = var.chart_path == "" ? local.platform_version : null
   namespace  = module.cluster_config.service_namespace
 
   values = [

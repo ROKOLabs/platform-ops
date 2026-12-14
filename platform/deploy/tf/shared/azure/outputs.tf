@@ -30,6 +30,16 @@ output "cluster_client_key" {
   sensitive   = true
 }
 
+output "oidc_issuer_url" {
+  description = "The cluster's service account token issuer, for a cloud outside Azure that trusts the cluster's workloads."
+  value       = module.aks.oidc_issuer_url
+}
+
+output "external_secrets_release" {
+  description = "The External Secrets release name. Reading it orders a resource after the operator's CRDs exist."
+  value       = module.cluster_config.external_secrets_release
+}
+
 output "resource_group_name" {
   description = "Resource group holding the deployment."
   value       = azurerm_resource_group.this.name

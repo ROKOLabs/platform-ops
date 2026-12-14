@@ -29,6 +29,7 @@ module "implementation" {
   license                               = var.license
   license_from_api                      = var.license_from_api
   image_pull_secret_name                = var.image_pull_secret_name
+  chart_path                            = var.chart_path
   chart_values                          = var.chart_values
   uploads_container_name                = var.uploads_container_name
   checkpoints_container_name            = var.checkpoints_container_name
