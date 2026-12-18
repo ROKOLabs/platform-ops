@@ -1,4 +1,4 @@
 # CI stamps this default in the generated public distribution.
 locals {
-  platform_version = "1.6.34"
+  platform_version = "1.7.0"
 }

@@ -92,7 +92,7 @@ local, which is why it is separate.
 
 ```hcl
 module "tf_backend" {
-  source      = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws/tf-backend?ref=1.6.34"
+  source      = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws/tf-backend?ref=1.7.0"
   bucket_name = "acme-prod-tfstate"
 }
 ```
@@ -375,7 +375,7 @@ sequenceDiagram
 
 - The chart side of the warm pool (the placeholders, the ScaledObject and the
   pre-pull DaemonSet) is in platform 0.0.24 and later. `platform_version` in
-  each module's `version.tf` pins the chart, so a deployment at `?ref=1.6.34`
+  each module's `version.tf` pins the chart, so a deployment at `?ref=1.7.0`
   or later gets both halves. An older chart ignores `api.agents.warmPool`:
   the pool and KEDA exist, agent Jobs land on the pool, and no placeholder
   renders.
@@ -517,9 +517,13 @@ direct and are not checked, so choose a project's connectors with that in
 mind.
 
 Every mode refuses internal addresses: private networks, `127.0.0.0/8`,
-`169.254.0.0/16` (cloud metadata), `100.64.0.0/10` and `0.0.0.0/8`. Sessions
-behind the gateway have no DNS server, so internet names do not resolve inside
-a session. The gateway resolves them.
+`169.254.0.0/16` (cloud metadata), `100.64.0.0/10` and `0.0.0.0/8`. Blocklist
+also refuses an IP address with no host name unless the project lists it.
+
+Each session pod behind the gateway runs an egress sidecar, `egress`, which
+sends every outbound connection to the gateway with the session's token, so
+tools need no proxy settings. It sends DNS lookups to the gateway too, on TCP
+8053, which answers only names the project's rules allow.
 
 **Turn it on.** The gateway is off by default. One input on either module
 turns it on for every project, and each project starts in Off:
@@ -534,12 +538,13 @@ security_gateway = { enabled = true, session_proxy = "all" }
 | `session_proxy` | `off` | Which projects' sessions use the gateway: `off`, project slugs separated by commas with no spaces (such as `"pilot,ops"`), or `all`. |
 | `platform_hosts` | `[]` | Hosts that Blocklist and Allowed hosts only sessions may always reach on ports 80 and 443, beside the ones the module adds: the model API, the checkpoint storage and, on AWS, STS, or on Azure, Entra ID. |
 
-After the apply, restart every agent session that was running: stop it, then
-resume it. A session saves a checkpoint when it stops and resumes behind the
-gateway. Sessions that keep running keep their old network settings. Restart
-them the same way after the gateway's or the API's Kubernetes Service is
-deleted and created again, because a running session keeps the old Service
-address.
+Sessions that were running when you applied keep their direct internet
+access and keep working. Each one moves behind the gateway when it stops and
+resumes, which by default happens on its own after 10 idle minutes. To move
+one sooner, stop it and resume it: it saves a checkpoint when it stops.
+Restart sessions the same way after the gateway's or the API's Kubernetes
+Service is deleted and created again, because a running session keeps the old
+Service address.
 
 To turn it off, set `session_proxy = "off"`, apply, and restart the sessions
 that run behind the gateway.
@@ -547,8 +552,8 @@ that run behind the gateway.
 **The cluster must enforce NetworkPolicy.** A session reaches only the
 gateway, the API and the telemetry collector because a Kubernetes
 NetworkPolicy, `roko-agent-sessions-egress` in the `agents` namespace, allows
-nothing else. The node enforces it outside the session, so an agent that
-unsets `HTTPS_PROXY` cannot go around the gateway. A cluster whose network
+nothing else. The node enforces it outside the session, so an agent cannot
+go around the gateway. A cluster whose network
 plugin ignores NetworkPolicy accepts the policy with no error and enforces
 nothing.
 
@@ -558,11 +563,13 @@ nothing.
 | Azure | The module creates the cluster with Azure network policy | `az aks show -g <resource group> -n <cluster> --query networkProfile.networkPolicy -o tsv` prints `azure` |
 | A cluster you installed another way | A network plugin that enforces egress NetworkPolicy | Your plugin's documentation |
 
-Then check from inside a session that runs behind the gateway. The first
-command must time out, and the second must print an HTTP status line:
+Then check it. A pod with a session's labels and no sidecar must time out,
+and a session that runs behind the gateway must print an HTTP status line:
 
 ```sh
-env -u HTTPS_PROXY -u https_proxy curl -sS -m 8 -o /dev/null https://example.com
+kubectl -n agents run egress-check --rm -i --restart=Never --image=curlimages/curl \
+  --labels app=roko-agent,roko.dev/egress=on -- curl -sS -m 8 -o /dev/null https://example.com
+# In the session:
 curl -sSI -m 8 https://example.com | head -1
 ```
 
@@ -581,6 +588,7 @@ events stay in your cluster and in the log system you choose.
 | `deny-list` | A member of the project blocked the host |
 | `default-deny` | Allowed hosts only, and the host is not listed |
 | `port-not-allowed` | Allowed hosts only, and a port other than 80 or 443 with no port exception |
+| `address-not-listed` | Blocklist, and an IP address with no host name that the project does not list |
 | `internal-address` | The host resolves to an internal address |
 | `dns-failure` | The name does not resolve |
 | `revoked-token` | The session has ended |
@@ -827,7 +835,7 @@ attempts, and the License page says what the failure was.
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.34"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.7.0"
 
   name         = "acme-prod"
   region       = "us-east-1"
@@ -855,7 +863,7 @@ module "roko" {
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.34"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.7.0"
 
   name         = "acme-prod"
   region       = "us-east-1"
@@ -875,7 +883,7 @@ A deployment migrating off hand-written Terraform states the names it already ha
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.34"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.7.0"
 
   name         = "rokolabs-dev"
   region       = "us-east-1"
@@ -907,7 +915,7 @@ The only supported override of the version constant. It changes the images, neve
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.34"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.7.0"
 
   name         = "rokolabs-dev"
   region       = "us-east-1"
@@ -964,7 +972,7 @@ that fail the backend's three-minute pod health check need a retry.
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.34"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.7.0"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1057,7 +1065,7 @@ Two rules keep this safe:
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.34"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.7.0"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1090,7 +1098,7 @@ the subnet, `roles_granted_by_client` moves the grant to the client; see
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.6.34"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.7.0"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1388,7 +1396,7 @@ To hold a deployment steady at one release, pin to the semver tag:
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.34"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.7.0"
   # ... rest of the configuration
 }
 ```
@@ -1399,7 +1407,7 @@ To roll back to an earlier release, change the `ref` to that semver and apply ag
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.6.34"  # rolled back
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.7.0"  # rolled back
   # ... rest of the configuration
 }
 

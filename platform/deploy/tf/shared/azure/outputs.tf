@@ -45,6 +45,17 @@ output "resource_group_name" {
   value       = azurerm_resource_group.this.name
 }
 
+output "key_vault" {
+  description = "The deployment's Key Vault, as `{id, name}`, for a caller that writes secrets of its own to it. It resolves once the deployer may write there."
+  value = {
+    id   = module.keyvault.vault_id
+    name = module.keyvault.vault_name
+  }
+  # The id exists before the deployer's grant on the vault can be used, so a
+  # caller's first write would be refused.
+  depends_on = [module.keyvault]
+}
+
 output "db_host" {
   description = "Postgres endpoint. The pod reads the whole URL from Key Vault; this is for a person connecting by hand."
   value       = module.postgres.fqdn

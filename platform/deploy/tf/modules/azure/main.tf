@@ -11,6 +11,7 @@ module "implementation" {
   kubernetes_version                    = var.kubernetes_version
   api_allowed_cidrs                     = var.api_allowed_cidrs
   zones                                 = var.zones
+  system_node_vm_size                   = var.system_node_vm_size
   high_availability                     = var.high_availability
   postgres_sku_name                     = var.postgres_sku_name
   storage_account_name                  = var.storage_account_name

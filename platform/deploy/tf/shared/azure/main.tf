@@ -65,6 +65,7 @@ module "aks" {
   api_allowed_cidrs       = var.api_allowed_cidrs
   roles_granted_by_client = var.roles_granted_by_client
   agents_pool             = local.agent_fixed_pool
+  node_vm_size            = var.system_node_vm_size
   zones                   = var.zones
   tags                    = local.tags
 }

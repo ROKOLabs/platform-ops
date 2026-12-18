@@ -61,6 +61,12 @@ variable "zones" {
   default     = ["1", "2", "3"]
 }
 
+variable "system_node_vm_size" {
+  description = "VM size of the two nodes in the fixed AKS system pool. Change it only when the default is unavailable to the subscription, for example restricted in its zones. A change rotates the pool's nodes through a temporary pool."
+  type        = string
+  default     = "Standard_D4s_v5"
+}
+
 variable "high_availability" {
   description = "Run a standby database in a second zone. Off by default; it needs a General Purpose or Memory Optimized `postgres_sku_name`, because a Burstable server cannot run a standby at all."
   type        = bool
