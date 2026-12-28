@@ -1,0 +1,100 @@
+# Nodes for Firecracker session VMs (Chorus CR-1291), where every
+# session pod, placeholder and pre-pull pod lands.
+
+# The NodePool's name, and the value of its roko.dev/agent-pool label and
+# taint. roko-api's agents.nodePool names it (session-vm.tf).
+name: firecracker
+
+# Whether the cluster has node auto-provisioning. Without it the chart adds
+# only the device plugin, on the fixed pool with the same label.
+nap: true
+
+# The VM series a node may come from. Azure reports no nested virtualization
+# capability, so this is Microsoft's own list by name
+# (nestedVirtualizationEnabledSKUs in Azure/skewer, 2026-12-16): its x86 D, E
+# and F series, without the isolated and confidential ones.
+# Only Das_v6 and Dads_v6 nodes were seen to expose /dev/kvm (2026-12-15). On
+# a node without it, a session pod waits and never starts.
+vmSeries:
+  # General purpose.
+  - D_v3
+  - Ds_v3
+  - D_v4
+  - Ds_v4
+  - Dd_v4
+  - Dds_v4
+  - D_v5
+  - Ds_v5
+  - Dd_v5
+  - Dds_v5
+  - Das_v5
+  - Dads_v5
+  - Dls_v5
+  - Dlds_v5
+  - Ds_v6
+  - Dds_v6
+  - Dls_v6
+  - Dlds_v6
+  - Das_v6
+  - Dads_v6
+  - Dals_v6
+  - Dalds_v6
+  - Das_v7
+  - Dads_v7
+  - Dals_v7
+  - Dalds_v7
+  # Memory optimized.
+  - E_v3
+  - Es_v3
+  - E_v4
+  - Es_v4
+  - Ed_v4
+  - Eds_v4
+  - E_v5
+  - Es_v5
+  - Ed_v5
+  - Eds_v5
+  - Eas_v5
+  - Eads_v5
+  - Ebs_v5
+  - Ebds_v5
+  - Es_v6
+  - Eds_v6
+  - Eas_v6
+  - Eads_v6
+  - Ebs_v6
+  - Ebds_v6
+  - Eas_v7
+  - Eads_v7
+  # Compute optimized.
+  - Fs_v2
+  - Fas_v6
+  - Fals_v6
+  - Fams_v6
+  - Fas_v7
+  - Fals_v7
+  - Fams_v7
+  - Fads_v7
+  - Falds_v7
+  - Famds_v7
+# A node's vCPUs.
+vcpus: [4, 8, 16, 32]
+# No zones: Azure reports the zones a subscription may not run a size in, and
+# Karpenter skips them.
+
+# The most vCPUs the nodes may have together. Null sets no limit.
+cpuLimit: null
+
+idleTimeout: 10m
+
+devicePlugin:
+  # squat/generic-device-plugin, Apache-2.0, revision 55c8dd3 (2026-12-08).
+  image: ghcr.io/squat/generic-device-plugin@sha256:d057111a08c73fb0dee609fbc24666e58d9786732f96d74e05674c989e30c441
+  # Pods on one node that may hold /dev/kvm at once.
+  count: 10
+  # The pod's /dev/kvm belongs to this user, which must be the launcher image's
+  # USER. The node's own /dev/kvm belongs to its kvm group, whose number the
+  # node image picks.
+  kvmOwner: 10001
+  # Makes the device file the plugin hands out. Azure Linux's busybox 1.36.
+  setupImage: mcr.microsoft.com/azurelinux/busybox@sha256:ea12e467dac59a1876be921efe1e5474183be0f402a289aa3fb85b4345700217

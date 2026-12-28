@@ -64,7 +64,7 @@ module "aks" {
   aks_subnet_id           = module.vnet.aks_subnet_id
   api_allowed_cidrs       = var.api_allowed_cidrs
   roles_granted_by_client = var.roles_granted_by_client
-  agents_pool             = local.agent_fixed_pool
+  session_pool            = local.session_vm_pool
   node_vm_size            = var.system_node_vm_size
   zones                   = var.zones
   tags                    = local.tags
@@ -80,6 +80,7 @@ module "storage" {
   resource_group_name        = azurerm_resource_group.this.name
   container_name             = var.uploads_container_name
   checkpoints_container_name = var.checkpoints_container_name
+  checkpoint_expiration_days = var.agent_checkpoint_expiration_days
   cors_origins               = local.cors_origins
   tags                       = local.tags
 }
@@ -442,8 +443,9 @@ locals {
   trusted_proxy_hops = var.restrict_origin_to_cloudflare ? 2 : 1
 
   # The pull secret, in the shape every pod spec and the agent ServiceAccount
-  # take. One name covers both namespaces: the `service` copy serves the API and
-  # web pods, the `agents` copy the pre-pull DaemonSet and the session Jobs.
+  # take. One name covers every namespace: the `service` copy serves the API and
+  # web pods, the `agents` copy the pre-pull DaemonSet and the session Jobs, and
+  # the `previews` copy the Live Previews.
   # Empty renders no imagePullSecrets at all.
   #
   # With a license, the chart creates and owns the Secret under the name below;
@@ -538,6 +540,7 @@ locals {
 
       secretEncryption = { secretName = azurerm_key_vault_secret.secret_encryption.name }
       rootToken        = { secretName = azurerm_key_vault_secret.root_token.name }
+      previews         = local.preview_api_values
 
       license = {
         secretName       = var.license != null ? azurerm_key_vault_secret.registry_license[0].name : local.license_from_api ? local.license_secret_name : ""
@@ -558,14 +561,17 @@ locals {
           # per-project agent sizing stays off until NAP owns placement.
           resourcesConfigurable = local.nap
 
+          # A public address, which the policy of these pods would allow.
+          directEgress = { blockedRanges = module.cluster_config.kubernetes_api_ranges }
+
           # Agent Jobs reuse the API identity, whose Storage Blob Data
           # Contributor role is scoped to this storage account.
           workloadIdentity = { clientId = module.workload_identity.api_client_id }
         },
-        # The `agents` pool in both shapes: the Karpenter NodePool with the
+        # The session nodes in both shapes: the Karpenter NodePool with the
         # warm pool under NAP, the fixed AKS pool before the subnet grant. Both
-        # carry the same label and taint (agent-warm-pool.tf).
-        local.agent_warm_pool_chart_values,
+        # carry the same label and taint (session-vm.tf).
+        local.session_vm_chart_values,
         # Before the subnet grant, Jobs take the fixed pool's pre-NAP sizing:
         # one three-CPU, 8Gi agent per D4s_v5 node.
         local.nap ? {} : {
@@ -602,6 +608,8 @@ locals {
       }
 
       tls = { secretName = kubernetes_secret_v1.origin_tls.metadata[0].name }
+
+      previews = local.preview_ingress_values
     }
   }
 }
@@ -648,6 +656,6 @@ resource "helm_release" "platform" {
   depends_on = [
     module.cluster_config,
     helm_release.ingress_nginx,
-    helm_release.agent_node_pool,
+    helm_release.vm_session_nodes,
   ]
 }

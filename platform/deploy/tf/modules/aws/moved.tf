@@ -156,10 +156,6 @@ moved {
   to   = module.implementation.aws_vpc_security_group_ingress_rule.db_from_cluster
 }
 moved {
-  from = helm_release.agent_node_pool
-  to   = module.implementation.helm_release.agent_node_pool
-}
-moved {
   from = helm_release.keda
   to   = module.implementation.helm_release.keda
 }
@@ -274,4 +270,40 @@ moved {
 moved {
   from = aws_secretsmanager_secret_version.registry_license
   to   = module.implementation.aws_secretsmanager_secret_version.registry_license
+}
+moved {
+  from = module.session_vm
+  to   = module.implementation.module.session_vm
+}
+moved {
+  from = kubernetes_namespace_v1.previews
+  to   = module.implementation.kubernetes_namespace_v1.previews
+}
+moved {
+  from = aws_iam_role.preview
+  to   = module.implementation.aws_iam_role.preview
+}
+moved {
+  from = aws_iam_role_policy.preview_disks
+  to   = module.implementation.aws_iam_role_policy.preview_disks
+}
+moved {
+  from = aws_eks_pod_identity_association.preview
+  to   = module.implementation.aws_eks_pod_identity_association.preview
+}
+moved {
+  from = aws_acm_certificate.previews
+  to   = module.implementation.aws_acm_certificate.previews
+}
+moved {
+  from = terraform_data.preview_validation_record
+  to   = module.implementation.terraform_data.preview_validation_record
+}
+moved {
+  from = aws_acm_certificate_validation.previews
+  to   = module.implementation.aws_acm_certificate_validation.previews
+}
+moved {
+  from = kubernetes_env.previews_dns_target
+  to   = module.implementation.kubernetes_env.previews_dns_target
 }

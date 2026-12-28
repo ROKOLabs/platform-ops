@@ -58,11 +58,15 @@ provider "helm" {
 }
 
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.7.1"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.8.0"
 
   name         = "acme-prod" # CHANGE ME
   location     = "southcentralus"
   ingress_host = "acme.rokolabs.ai" # CHANGE ME
+
+  # Live Previews need a registered domain of their own. See "Live previews" in
+  # the README.
+  # preview_domain = "acme-previews.net"
 
   # The default registry is the Chorus registry gateway, which needs the
   # deployment's license. A new deployment has none saved yet, so its first
@@ -133,6 +137,11 @@ output "foundry_openai_endpoint" { value = module.roko.foundry_openai_endpoint }
 output "foundry_gpt_deployment_name" { value = module.roko.foundry_gpt_deployment_name }
 output "tickets_identity_client_id" { value = module.roko.tickets_identity_client_id }
 output "tickets_identity_principal_id" { value = module.roko.tickets_identity_principal_id }
+
+# The record of `preview_domain`, and the Secret its certificate goes into when
+# `tls_mode` is `provided`. Null without a preview domain.
+output "preview_domain_record" { value = module.roko.preview_domain_record }
+output "preview_domain_tls_secret_id" { value = module.roko.preview_domain_tls_secret_id }
 
 # What a client that grants roles itself must grant. Terraform creates these
 # rows itself when `roles_granted_by_client` is null.

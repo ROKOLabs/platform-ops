@@ -24,6 +24,7 @@ resource "kubernetes_cluster_role_v1" "terraform_plan" {
       "deployments", "replicasets", "daemonsets", "statefulsets", "jobs", "cronjobs",
       "roles", "rolebindings", "clusterroles", "clusterrolebindings",
       "networkpolicies", "ingresses", "ingressclasses", "ingressclassparams", "storageclasses",
+      "validatingadmissionpolicies", "validatingadmissionpolicybindings",
       "customresourcedefinitions", "horizontalpodautoscalers", "poddisruptionbudgets",
       "externalsecrets", "secretstores", "clustersecretstores", "nodepools", "nodeclasses",
       "scaledobjects", "scaledjobs", "triggerauthentications", "clustertriggerauthentications",

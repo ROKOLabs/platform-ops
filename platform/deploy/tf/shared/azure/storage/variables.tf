@@ -23,6 +23,12 @@ variable "checkpoints_container_name" {
   default     = "agent-checkpoints"
 }
 
+variable "checkpoint_expiration_days" {
+  description = "Days after its last write at which a blob in the checkpoints container is deleted. Null keeps every blob."
+  type        = number
+  default     = null
+}
+
 variable "cors_origins" {
   description = "Frontend origins allowed to PUT/GET blobs directly via SAS URLs."
   type        = list(string)

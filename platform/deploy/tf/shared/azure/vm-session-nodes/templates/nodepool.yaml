@@ -1,3 +1,4 @@
+{{- if .Values.nap }}
 apiVersion: karpenter.sh/v1
 kind: NodePool
 metadata:
@@ -9,20 +10,31 @@ spec:
         roko.dev/agent-pool: {{ .Values.name | quote }}
     spec:
       nodeClassRef:
-        group: {{ .Values.nodeClassRef.group }}
-        kind: {{ .Values.nodeClassRef.kind }}
-        name: {{ .Values.nodeClassRef.name }}
+        group: karpenter.azure.com
+        kind: AKSNodeClass
+        name: {{ .Values.name }}
       requirements:
+        - key: karpenter.azure.com/sku-series
+          operator: In
+          values: {{ toJson .Values.vmSeries }}
+        - key: karpenter.azure.com/sku-cpu
+          operator: In
+          values: {{ toJson (.Values.vcpus | toStrings) }}
         - key: kubernetes.io/arch
           operator: In
-          values: {{ toJson .Values.architectures }}
+          values: [amd64]
         - key: karpenter.sh/capacity-type
           operator: In
-          values: {{ toJson .Values.capacityTypes }}
+          values: [on-demand]
       taints:
         - key: roko.dev/agent-pool
           value: {{ .Values.name | quote }}
           effect: NoSchedule
+  {{- with .Values.cpuLimit }}
+  limits:
+    cpu: {{ . | quote }}
+  {{- end }}
   disruption:
     consolidationPolicy: WhenEmpty
     consolidateAfter: {{ .Values.idleTimeout }}
+{{- end }}

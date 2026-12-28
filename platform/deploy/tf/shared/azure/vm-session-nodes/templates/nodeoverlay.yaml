@@ -1,0 +1,16 @@
+{{- if .Values.nap }}
+# Karpenter starts a node only for resources it knows an instance type has,
+# and it cannot know the device plugin's: without this a session pod that asks
+# for roko.dev/kvm waits for a node that never starts.
+apiVersion: karpenter.sh/v1alpha1
+kind: NodeOverlay
+metadata:
+  name: {{ .Values.name }}-kvm
+spec:
+  requirements:
+    - key: karpenter.sh/nodepool
+      operator: In
+      values: [{{ .Values.name | quote }}]
+  capacity:
+    roko.dev/kvm: {{ .Values.devicePlugin.count | quote }}
+{{- end }}

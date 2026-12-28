@@ -10,6 +10,7 @@ release channel. Each release includes matching Terraform, Helm and image versio
 - [Telemetry](#telemetry)
 - [Agent nodes](#agent-nodes)
 - [Security gateway](#security-gateway)
+- [Live previews](#live-previews)
 - [Pulling images through the Chorus registry](#pulling-images-through-the-chorus-registry)
 - [Licensing](#licensing)
 - [Common variations](#common-variations)
@@ -92,7 +93,7 @@ local, which is why it is separate.
 
 ```hcl
 module "tf_backend" {
-  source      = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws/tf-backend?ref=1.7.1"
+  source      = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws/tf-backend?ref=1.8.0"
   bucket_name = "acme-prod-tfstate"
 }
 ```
@@ -349,10 +350,9 @@ telemetry = { enabled = false }
 
 ## Agent nodes
 
-Agent Jobs run on a dedicated Karpenter NodePool named `agents`, and spare
-nodes on it stay warm between runs. Both modules create the pool
-from the local `modules/agent-node-pool` chart; the platform chart's
-`api.agents.nodePool` selects it, so nothing else lands there.
+Every agent session runs in its own Firecracker microVM with its own kernel.
+Session pods run on nodes of their own, and spare nodes stay warm between
+runs. Both modules create the nodes, and nothing else lands there.
 
 ```mermaid
 sequenceDiagram
@@ -361,148 +361,45 @@ sequenceDiagram
     participant P as placeholder pods
     participant KP as Karpenter
     K->>API: GET /internal/agent-pool, every 15 s
-    API-->>K: desired = largest burst of run starts in the last hour
+    API-->>K: desired = largest burst of run starts in the last two hours
     K->>P: replicas = desired
     P->>KP: a Pending placeholder asks for a node
-    Note over P,KP: An agent Job preempts a placeholder and starts on its node
+    Note over P,KP: A session pod preempts a placeholder and starts on its node
 ```
 
 | Part | AWS | Azure with NAP | Azure before the subnet grant |
 | --- | --- | --- | --- |
-| `agents` NodePool | Local chart, EKS `default` NodeClass | Local chart, `AKSNodeClass` named `agents` or by `agent_node_class_name` (see [Session VMs on Azure](#session-vms-on-azure)) | The fixed AKS `agents` pool, one node at least |
+| Session nodes | Karpenter NodePool `session-vm`, Amazon Linux 2023, nested virtualization on | Karpenter NodePool `firecracker`, Ubuntu | The fixed AKS `agents` pool, `Standard_E4s_v5`, Ubuntu, one to three nodes |
+| `/dev/kvm` for the pod | A device plugin DaemonSet | The same | The same |
 | KEDA | `kedacore/keda` release at `keda_chart_version`, in the `keda` namespace | The AKS-managed add-on | None |
 | `api.agents.warmPool.enabled` | `true` | `true` | `false` |
+| `kubernetes_version` | 1.36, or the plan fails | 1.36 or later, or the plan fails | The same |
 
-- The chart side of the warm pool (the placeholders, the ScaledObject and the
-  pre-pull DaemonSet) is in platform 0.0.24 and later. `platform_version` in
-  each module's `version.tf` pins the chart, so a deployment at `?ref=1.7.1`
-  or later gets both halves. An older chart ignores `api.agents.warmPool`:
-  the pool and KEDA exist, agent Jobs land on the pool, and no placeholder
-  renders.
+- The session pod has no privilege. It asks for one `roko.dev/kvm`, which the
+  device plugin serves, and boots the `vm-session-base` image as the VM's
+  read-only disk.
+- A session pod requests its template's size, plus 250m CPU and 1 GiB of
+  memory for the VM itself.
 - Each placeholder repels the others across nodes, so a spare is always one
   node sized for one agent, and leaves when its placeholder goes.
-- The pool keeps an empty node for `agent_node_idle_timeout`, a variable on
-  each module. It sets no Karpenter limit: `api.agents.maxConcurrency` in the
-  chart values bounds launched agents plus spares, and each agent lands on a
-  16 vCPU node, so that value times 16 is the on-demand vCPU capacity the
-  account's EC2 or Azure quota has to cover.
-- On AWS the pool references the `default` NodeClass, which EKS Auto Mode
-  provisions only while a built-in NodePool is enabled. The plan fails when
-  `node_pools` is empty.
+- An empty node stays for `agent_node_idle_timeout`. `agent_node_cpu_limit`
+  caps the vCPUs of all session nodes together, and by default nothing does.
+  Check that the account's EC2 or Azure quota covers the sessions you expect.
+- On AWS, EKS Auto Mode cannot start a node with nested virtualization. The
+  module installs its own Karpenter beside Auto Mode for these nodes, and an
+  admission policy keeps it off Auto Mode's. It also installs the VPC CNI,
+  kube-proxy, Pod Identity and CoreDNS add-ons the nodes need.
+- On Azure, the region needs a D, E or F series size that supports nested
+  virtualization, and the subscription needs quota for it.
 - The AKS add-on version is confirmed on the first NAP apply: the warm pool's
   fallback needs KEDA 2.17 or later. An older add-on means a `helm_release`
   of `kedacore/keda` in its place.
 
-### Session VMs on AWS
-
-On AWS each agent Job runs in its own VM with its own kernel, through AWS
-Nitro Sandboxes. In the VM the session runs as the agent image's `node` user
-in a container without `privileged`, and rootless Docker runs its containers.
-
-| Setting | Value |
-| --- | --- |
-| Session pod `runtimeClassName` | `isolated-sandbox` |
-| Pre-pull DaemonSet `runtimeClassName` | `isolated-sandbox`, one sandbox and 128Mi of memory on each agent node |
-| Container engine in the session | Rootless Docker, session container not privileged |
-| Admission policy `roko-agent-runtime-class` | Refuses a privileged pod in `agents` without the runtime class |
-| `kubernetes_version` | 1.36 or later, or the plan fails |
-| Session pod network limit | 1 Gbps and 15000 packets a second, each way |
-| Session pod scratch disk limit | 1000 Mbps (125 MB/s) and 3000 operations a second |
-
-- A Nitro Sandbox guest starts with `user.max_user_namespaces` at 0, and
-  rootless Docker needs user namespaces. A privileged init container raises
-  the limit before the session starts. Its privilege reaches only the
-  session's own VM.
-- Docker Engine runs rootless inside the session, through RootlessKit, with
-  Buildx and Compose. The init container gives the session `/dev/net/tun`, so
-  each container gets a network of its own and `-p`, Compose service names and
-  Testcontainers work. It also mounts an unmasked `/proc`, which the kernel
-  requires before a container can get a `/proc` of its own, and which makes
-  `/proc/sys` writable for dockerd. Containers get no memory or CPU limit of
-  their own, so `docker pause` does not work. The session has no root and
-  cannot install system packages.
-- The `agents` NodePool does not change. On an instance type with two
-  threads per core, Nitro never runs two sandboxes on one core at the same
-  time, so a busy node runs about half its vCPUs of sandbox work.
-- Nitro reports a sandbox's disk use as zero, so Kubernetes never evicts a
-  session for disk. The session host checks its own disk after each tool
-  call. With less than 256 MiB free it exits, and the session fails. A
-  member raises its disk and resumes it from its last checkpoint.
-- A session's disk is an ext4 image that the `snapshotter` sidecar restores
-  lazily from its checkpoints: the session starts within seconds however many
-  files it holds, and the rest of the disk arrives in the background. A
-  checkpoint uploads only the 16 MiB chunks the session changed and freezes
-  the filesystem for well under a second. The sidecar adds 250m CPU and
-  512Mi memory to every session pod. `AGENT_DISK_IMAGE=false` on the API
-  keeps the tar checkpoints instead. A checkpoint copies each chunk object
-  older than 2 days onto itself, which restarts its age, so an idle session
-  can resume for the bucket's expiry less 2 days.
-- Nitro's own limits are 100 Mbps and 1500 disk operations a second for each
-  sandbox, which slows image pulls and package installs. The module raises
-  them through `sandbox.amazonaws.com/*` annotations on the session pods. The
-  disk limit equals the node volume of the `default` NodeClass, which the
-  sessions on a node share.
-- A deployment on 1.35 or earlier fails its plan until it upgrades
-  `kubernetes_version` one minor version per apply.
-
-### Session VMs on Azure
-
-On Azure each agent Job runs in its own VM with its own kernel, through AKS
-Pod Sandboxing, which runs the pod in a Kata Containers VM nested in the node.
-In the VM the session runs as the agent image's `node` user in a container
-without `privileged`, and rootless Docker runs its containers, as on AWS.
-
-| Setting | Value |
-| --- | --- |
-| Session pod `runtimeClassName` | `kata-vm-isolation` |
-| Container engine in the session | Rootless Docker, session container not privileged |
-| Admission policy `roko-agent-runtime-class` | Refuses a privileged pod in `agents` without the runtime class |
-| `kubernetes_version` | 1.32 or later, or the plan fails |
-| Agent nodes with NAP | Azure Linux with the Kata runtime, from the `AKSNodeClass` named `agents`, which the module creates |
-| Fixed `agents` pool, before the subnet grant | `Standard_E4s_v5`, Azure Linux, `KataVmIsolation` |
-| Container store | An ext4 image file on the pod's disk, loop-mounted in the VM, as large as the pod's disk |
-| Session pod memory | The session's size, plus 600Mi for the runtime |
-
-- A Kata VM receives the pod's disk volumes over a shared file system that
-  the `overlay` storage driver cannot use. The Docker store is therefore an
-  ext4 file system in a sparse image file on that disk, which the VM mounts
-  itself. Images, build layers and the workspace share the pod's disk, as on
-  AWS.
-- A privileged init container raises the guest's `user.max_user_namespaces`,
-  which rootless Docker needs, and creates and loop-mounts the store's image.
-  Its privilege reaches only the session's own VM.
-- Docker Engine runs rootless inside the session, as on AWS. The init
-  container gives the session `/dev/net/tun` and an unmasked `/proc`.
-  Containers get no memory or CPU limit of their own, so `docker pause` does
-  not work. The session has no root and cannot install system packages.
-- A session's disk is an ext4 image that the `snapshotter` sidecar restores
-  lazily from its checkpoints and mounts in the VM, as on AWS. A Kata VM
-  reaches Blob Storage at about 80 MB/s, so a large disk takes a minute to
-  arrive in full, while the session starts within seconds. The sidecar adds
-  250m CPU and 512Mi memory to every session pod. `AGENT_DISK_IMAGE=false`
-  on the API keeps the tar checkpoints instead.
-- The Kata guest kernel cannot run 32-bit programs, such as Wine's. The init
-  container registers the agent image's i386 emulator for them, so they run,
-  more slowly than natively.
-- The first apply with session VMs replaces the agent nodes.
-  With NAP, new sessions start on new Azure Linux nodes and running sessions
-  finish on the old ones. Before the subnet grant, the apply replaces the
-  fixed `agents` pool and ends the sessions on it.
-- Node auto-provisioning picks only VM sizes that can run a nested VM, so the
-  NodePool sets no size requirement.
-- A deployment that sets `agent_node_class_name` keeps its own class, and
-  that class must set `imageFamily: AzureLinux` and
-  `workloadRuntime: KataVmIsolation`.
-- AKS Pod Sandboxing does not run with FIPS or Trusted Launch nodes, or on
-  Arm64.
-- The subscription needs quota in the region for the VM family the nodes
-  use, and the region needs a size that runs a nested VM.
-
 ## Security gateway
 
 The security gateway is a proxy that agent sessions reach the internet
-through. It holds every project's network rules and refuses a connection
-with 403 before any TLS. Each project's members choose its mode on the
+through. Each session's VM has its own, which runs outside the VM. It holds the
+project's network rules and refuses a connection with 403 before any TLS. Each project's members choose its mode on the
 project's **Network access** page. An agent session cannot change it.
 
 | Mode | What a session can reach |
@@ -520,61 +417,46 @@ Every mode refuses internal addresses: private networks, `127.0.0.0/8`,
 `169.254.0.0/16` (cloud metadata), `100.64.0.0/10` and `0.0.0.0/8`. Blocklist
 also refuses an IP address with no host name unless the project lists it.
 
-Each session pod behind the gateway runs an egress sidecar, `egress`, which
-sends every outbound connection to the gateway with the session's token, so
-tools need no proxy settings. It sends DNS lookups to the gateway too, on TCP
-8053, which answers only names the project's rules allow.
+The VM has no network card. Every outbound connection and DNS lookup goes to
+the gateway, so tools need no proxy settings, and the gateway answers only
+names the project's rules allow. The VM holds no credential of the platform or
+of a provider: the pod adds them outside it. For what needs a project's stored
+credential, such as its model key, the pod asks the central proxy, the
+Deployment `roko-central`, which the chart always installs with two replicas.
 
-**Turn it on.** The gateway is off by default. One input on either module
-turns it on for every project, and each project starts in Off:
-
-```hcl
-security_gateway = { enabled = true, session_proxy = "all" }
-```
+Each project starts in Off. The module also installs a shared gateway,
+`roko-security-gateway`, for the images the API downloads for a project.
 
 | `security_gateway` field | Default | Effect |
 | --- | --- | --- |
-| `enabled` | `false` | Installs the gateway, two replicas, with its secrets. It carries no traffic while `session_proxy` is `off`. |
-| `session_proxy` | `off` | Which projects' sessions use the gateway: `off`, project slugs separated by commas with no spaces (such as `"pilot,ops"`), or `all`. |
-| `platform_hosts` | `[]` | Hosts that Blocklist and Allowed hosts only sessions may always reach on ports 80 and 443, beside the ones the module adds: the model API, the checkpoint storage and, on AWS, STS, or on Azure, Entra ID. |
+| `platform_hosts` | `[]` | Hosts that Blocklist and Allowed hosts only sessions may always reach on ports 80 and 443, beside the ones the module adds: the model API, the checkpoint storage and, on AWS, STS, or on Azure, Entra ID. The API adds the host of its own file storage, which agents upload files to. |
 
-Sessions that were running when you applied keep their direct internet
-access and keep working. Each one moves behind the gateway when it stops and
-resumes, which by default happens on its own after 10 idle minutes. To move
-one sooner, stop it and resume it: it saves a checkpoint when it stops.
-Restart sessions the same way after the gateway's or the API's Kubernetes
-Service is deleted and created again, because a running session keeps the old
-Service address.
-
-To turn it off, set `session_proxy = "off"`, apply, and restart the sessions
-that run behind the gateway.
-
-**The cluster must enforce NetworkPolicy.** A session reaches only the
-gateway, the API and the telemetry collector because a Kubernetes
-NetworkPolicy, `roko-agent-sessions-egress` in the `agents` namespace, allows
-nothing else. The node enforces it outside the session, so an agent cannot
-go around the gateway. A cluster whose network
+**The cluster must enforce NetworkPolicy.** It is the second barrier around a
+session. The Kubernetes NetworkPolicy `roko-agent-sessions-direct` in the
+`agents` namespace allows a session's pod the public internet, the cluster's
+DNS, the API, the central proxy, the telemetry collector and the project
+registry, and no other address inside your network. A cluster whose network
 plugin ignores NetworkPolicy accepts the policy with no error and enforces
 nothing.
 
 | Cloud | Requirement | Check |
 | --- | --- | --- |
-| AWS | `network_policy_enforcement = true` on the module, which turns on the EKS Auto Mode network policy controller | `kubectl -n kube-system get configmap amazon-vpc-cni -o jsonpath='{.data.enable-network-policy-controller}'` prints `true` |
+| AWS | The module turns on the EKS Auto Mode network policy controller | `kubectl -n kube-system get configmap amazon-vpc-cni -o jsonpath='{.data.enable-network-policy-controller}'` prints `true` |
 | Azure | The module creates the cluster with Azure network policy | `az aks show -g <resource group> -n <cluster> --query networkProfile.networkPolicy -o tsv` prints `azure` |
 | A cluster you installed another way | A network plugin that enforces egress NetworkPolicy | Your plugin's documentation |
 
-Then check it. A pod with a session's labels and no sidecar must time out,
-and a session that runs behind the gateway must print an HTTP status line:
+Then check it. A pod with a session's labels must time out on the web app's
+Service, and a session must print an HTTP status line:
 
 ```sh
 kubectl -n agents run egress-check --rm -i --restart=Never --image=curlimages/curl \
-  --labels app=roko-agent,roko.dev/egress=on -- curl -sS -m 8 -o /dev/null https://example.com
+  --labels app=roko-agent,roko.dev/egress=direct -- curl -sS -m 8 -o /dev/null http://roko-web.service
 # In the session:
 curl -sSI -m 8 https://example.com | head -1
 ```
 
-**Read the gateway's block events.** The gateway writes one JSON line to its
-standard output for each refused connection. Allowed connections are not
+**Read the gateway's block events.** A session's pod writes one JSON line to its
+log for each refused connection. Allowed connections are not
 logged. The module's telemetry collector never exports these lines, so block
 events stay in your cluster and in the log system you choose.
 
@@ -584,7 +466,7 @@ events stay in your cluster and in the log system you choose.
 
 | `reason` | Meaning |
 | --- | --- |
-| `default-blocklist`, `threat-list` | The host is on the built-in blocklist or a configured threat feed |
+| `default-blocklist` | The host is on the built-in blocklist |
 | `deny-list` | A member of the project blocked the host |
 | `default-deny` | Allowed hosts only, and the host is not listed |
 | `port-not-allowed` | Allowed hosts only, and a port other than 80 or 443 with no port exception |
@@ -597,15 +479,88 @@ events stay in your cluster and in the log system you choose.
 With `kubectl`:
 
 ```sh
-kubectl -n service logs -l app=roko-security-gateway -c gateway --prefix --since=1h | grep '"event":"blocked"'
+kubectl -n agents logs -l roko.dev/egress=direct --tail=-1 --prefix --since=1h | grep '"event":"blocked"'
 ```
 
-To keep them, point any collector that reads container standard output at
-the `gateway` container of the `roko-security-gateway` pods in the `service`
+To keep them, point any collector that reads container logs at the `agents`
 namespace, such as CloudWatch Container Insights on EKS or Container insights
 in Azure Monitor on AKS. Filter on `"event":"blocked"`. The lines name client
 hosts and projects, so give the log group the access controls you give the
 platform's other logs.
+
+## Live previews
+
+A member opens a running copy of an app that an agent changed. Each copy runs in
+a VM of its own on the session nodes, in the `previews` namespace. Previews are
+off until an operator has set a domain for them and checked it.
+
+Register a domain for previews alone, such as `acme-previews.net`. Neither it
+nor a parent of it may be the domain Chorus is on, because previews run other
+people's code. Then set one input, on either cloud:
+
+```hcl
+preview_domain = "acme-previews.net"
+```
+
+The example roots pass on the outputs named below. A root copied from an earlier
+release needs its `preview_domain_` outputs added.
+
+### On AWS
+
+The apply requests an ACM certificate for `*.acme-previews.net` and waits up to
+20 minutes for the DNS record that proves the domain is yours. Keep its log
+open:
+
+1. Run `terraform apply`. The log prints `Create this DNS record now`, with a
+   `CNAME` record's name and value.
+2. Create that record where the domain's DNS is managed. In Cloudflare, set it
+   to DNS only. Keep it afterwards, because ACM renews the certificate by it.
+3. When the apply has finished, create the record that
+   `terraform output preview_domain_record` names: a `CNAME` from
+   `*.acme-previews.net` to the load balancer.
+
+If the 20 minutes pass, the apply fails and the deployment keeps running as it
+was. `terraform output preview_domain_validation_record` names the record. Create it
+and apply again.
+
+### On Azure
+
+The certificate follows `tls_mode`, as the one for `ingress_host` does.
+
+1. Run `terraform apply`.
+2. With `tls_mode = "provided"`, put a certificate for `*.acme-previews.net`
+   from a public authority into the Secret the apply created empty. Let's Encrypt
+   issues one for a wildcard by a DNS record. Repeat this when you renew it:
+
+   ```bash
+   kubectl -n service create secret tls "$(terraform output -raw preview_domain_tls_secret_id)" \
+     --cert fullchain.pem --key privkey.pem --dry-run=client -o yaml | kubectl replace -f -
+   ```
+
+3. Create the record that `terraform output preview_domain_record` names: an `A`
+   from `*.acme-previews.net` to the ingress address.
+
+### Behind Cloudflare
+
+With `restrict_origin_to_cloudflare` on, the load balancer refuses everybody but
+Cloudflare. Add the preview domain to Cloudflare as a zone of its own, set the
+zone's SSL/TLS mode to **Full**, and make the `*.` record **proxied**. With it
+off, the record leads straight to the load balancer. On Azure that needs
+`tls_mode = "provided"`, because no browser accepts a self-signed certificate.
+
+### Turn previews on
+
+Open **Settings → Deployment → General**, press **Set domain** under **Live
+previews**, enter the same domain and press **Check**. Previews are on once it
+shows **Ready**.
+
+To move to another domain, change the input, apply, create the new records and
+set the new domain in the app. To turn previews off, press **Clear** in the app
+first, then remove the input.
+
+On AWS the load balancer closes a connection that carries nothing for 75
+seconds. An app that keeps a WebSocket or an event stream open has to send
+something more often, as the development servers of Vite and Next.js do.
 
 ## Day two
 
@@ -618,13 +573,29 @@ telemetry on with an empty headers secret. The gateway pod waits until you set
 the ingest key as [Telemetry](#telemetry) describes, and nothing else is
 affected. Set `telemetry = { enabled = false }` to opt out instead.
 
-**Upgrade from a release with `agent_vm_isolation`.** Remove the line from
-your module block: Terraform refuses the argument. Every deployment now runs
-sessions in their own VM with rootless Docker, and no session runs Docker as
-root on the node. A deployment that set `agent_vm_isolation = false` first upgrades
-`kubernetes_version` to 1.36 on AWS or 1.32 on Azure, and its next apply
-replaces the agent nodes as [Session VMs on AWS](#session-vms-on-aws) and
-[Session VMs on Azure](#session-vms-on-azure) describe.
+**Upgrade to the first release with Firecracker sessions.** Earlier releases
+ran sessions in AWS Nitro Sandboxes or AKS Pod Sandboxing. The apply moves
+every session to Firecracker, and there is no setting to keep the old one.
+
+1. Ask members to push their work, then end the sessions that run:
+   `kubectl -n agents delete jobs --all`. A session from before the upgrade
+   cannot resume. Its transcript stays readable, and the member starts a new
+   session.
+2. Set `kubernetes_version` to 1.36, one minor version per apply.
+3. Remove `agent_node_class_name`, `network_policy_enforcement`,
+   `manage_agent_node_pool` and `agent_vm_isolation` from your module block if
+   you set them: Terraform refuses them. It ignores `enabled` and
+   `session_proxy` in `security_gateway`, because every session now uses the
+   gateway.
+4. If you set `image_registry` to a registry of your own, copy
+   `security-gateway`, `vm-session-launcher` and `vm-session-base` of the
+   release into it. Without the first the apply fails, and without the others
+   no session starts.
+5. If a CDN or a proxy of your own stands before Chorus and routes by path,
+   send `/proxy` and everything below it to Chorus, for every method and
+   without caching. Sandboxes on members' computers use Git through it.
+6. Apply. The old agent nodes go first. If the apply fails after that, no new
+   session starts until an apply succeeds.
 
 **Override something the module does not expose.** Pass `chart_values`. It is
 handed to Helm as a second values document, so the merge is deep and overriding
@@ -660,7 +631,10 @@ that sets nothing pulls through it. The cluster authenticates with a pull
 Secret named `roko-registry-pull`, and
 [the API delivers the license for it](#the-api-delivers-the-license-by-default).
 
-The registry serves the `api`, `web` and `agent` images. The security gateway
+The registry serves `api`, `web`, `agent`, `vm-session-launcher` and
+`vm-session-base`. For stable releases using the Chorus registry and a
+license Secret, the API also uses the license to get desktop VM download
+links. Allow desktop clients to reach the signed storage URLs. The security gateway
 image still comes from Docker Hub.
 
 A deployment can also hand the license to Terraform. Chorus gives you a
@@ -680,7 +654,7 @@ The module does the rest in the same apply:
 | Step | What happens |
 | --- | --- |
 | 1 | Terraform writes `{"DEPLOYMENT_ID", "LICENSE_KEY"}` to one secret: `<name>/registry-license` in Secrets Manager on AWS, `registry-license` in Key Vault on Azure |
-| 2 | The chart creates an ExternalSecret in the `service` and `agents` namespaces, which External Secrets renders into the `roko-registry-pull` dockerconfigjson Secret |
+| 2 | The chart creates an ExternalSecret in the `service`, `agents` and `previews` namespaces, which External Secrets renders into the `roko-registry-pull` dockerconfigjson Secret |
 | 3 | The API and web Deployments, the agent pre-pull DaemonSet and the `agent` ServiceAccount reference that Secret, so every platform image pull carries the license |
 | 4 | A pod whose first pull arrives before the Secret stays in `ImagePullBackOff`, the kubelet retries, and the release finishes once External Secrets has synced |
 
@@ -692,7 +666,7 @@ The license passes through Terraform, so it is written to the state file in
 clear text. Keep the state bucket or container encrypted and its readers
 limited. A deployment that will not accept that leaves `license` unset, delivers
 a `kubernetes.io/dockerconfigjson` Secret named `roko-registry-pull` to the
-`service` and `agents` namespaces itself, and names it in
+`service`, `agents` and `previews` namespaces itself, and names it in
 `image_pull_secret_name` instead. Setting both inputs is refused.
 
 ### The API delivers the license by default
@@ -736,33 +710,31 @@ and the first pull through the registry would be refused. Choose one:
 TF_VAR_chorus_license_key="$(your-secret-tool read chorus/license)" terraform apply
 ```
 
-Then check that the three images came from the registry:
+Then check that the images come from the registry:
 
 ```bash
 kubectl -n service get deploy roko-api -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
-kubectl -n agents get daemonset roko-agent-prepull -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+kubectl -n service get deploy roko-api -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="AGENT_VM_LAUNCHER_IMAGE")].value}{"\n"}'
 ```
 
 ### A deployment that already runs on Docker Hub
 
 There is nothing to do. Release 1.6.17 had the API deliver the license, and
 from this release the default of `image_registry` is the registry, so the next
-apply moves the three images. If a pull is refused, Helm rolls the release
+apply moves the images. If a pull is refused, Helm rolls the release
 back and the deployment keeps running on the version it had.
 
 A root module that sets `image_registry = "docker.io/rokoplatform"` itself
 stays on Docker Hub until that line is removed.
 
 A node that already has the image layers pulls nothing, so a warm node hides a
-broken credential. Force one clean pull before you trust the migration:
+broken credential. Before you trust the migration, wait until the session nodes
+have gone, start a session, and watch its new node pull:
 
 ```bash
-kubectl -n agents delete pod -l app=roko-agent-prepull
-kubectl -n agents get pod -l app=roko-agent-prepull -w
+kubectl get nodes -l roko.dev/agent-pool
+kubectl -n agents get pods -w
 ```
-
-A node that joins the pool later pulls the agent image for the first time, which
-is the same check without the delete.
 
 ### Rotation
 
@@ -835,7 +807,7 @@ attempts, and the License page says what the failure was.
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.7.1"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.8.0"
 
   name         = "acme-prod"
   region       = "us-east-1"
@@ -863,7 +835,7 @@ module "roko" {
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.7.1"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.8.0"
 
   name         = "acme-prod"
   region       = "us-east-1"
@@ -883,7 +855,7 @@ A deployment migrating off hand-written Terraform states the names it already ha
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.7.1"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.8.0"
 
   name         = "rokolabs-dev"
   region       = "us-east-1"
@@ -915,7 +887,7 @@ The only supported override of the version constant. It changes the images, neve
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.7.1"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.8.0"
 
   name         = "rokolabs-dev"
   region       = "us-east-1"
@@ -923,7 +895,14 @@ module "roko" {
   ingress_host = "platform.dev.rokolabs.ai"
 
   image_registry = "962565294103.dkr.ecr.us-east-1.amazonaws.com"
-  image_names    = { api = "roko-api", web = "roko-web", agent = "roko-agent" }
+  image_names = {
+    api                 = "roko-api"
+    web                 = "roko-web"
+    agent               = "roko-agent"
+    security_gateway    = "roko-security-gateway"
+    vm_session_launcher = "roko-vm-session-launcher"
+    vm_session_base     = "roko-vm-session-base"
+  }
   image_tag      = var.sha_tag
 
   # Anything the module does not expose. Merged deeply over the computed values,
@@ -944,7 +923,7 @@ module "roko" {
 The fixed AKS system pool has two `Standard_D4s_v5` nodes and the
 `CriticalAddonsOnly=true:NoSchedule` taint. AKS node auto-provisioning (NAP)
 creates application nodes for `roko-api`, `roko-web`, and agent Jobs from its
-default node pool. Agent Jobs take the `agents` Karpenter NodePool the module
+default node pool. Agent Jobs take the `firecracker` Karpenter NodePool the module
 creates under NAP, kept warm as [Agent nodes](#agent-nodes) describes. The
 chart defaults to three concurrent Jobs, each requesting one CPU, 8Gi of
 memory, and 8Gi of ephemeral storage.
@@ -972,7 +951,7 @@ that fail the backend's three-minute pod health check need a retry.
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.7.1"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.8.0"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1065,7 +1044,7 @@ Two rules keep this safe:
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.7.1"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.8.0"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1098,7 +1077,7 @@ the subnet, `roles_granted_by_client` moves the grant to the client; see
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.7.1"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/azure?ref=1.8.0"
 
   name         = "acme-prod"
   location     = "southcentralus"
@@ -1138,8 +1117,8 @@ module "roko" {
 | `private_subnet_cidrs` | list(string) | `[]` | Private subnet CIDRs, one per zone, in the order of `azs`. Empty derives them from `vpc_cidr`. Set them only to match subnets that already exist. |
 | `public_subnet_cidrs` | list(string) | `[]` | Public subnet CIDRs, same rule. |
 | `high_availability` | bool | `false` | On runs a NAT gateway per zone and a standby database in a second zone. Charts that support `highAvailability` also spread API and web replicas across zones and add disruption budgets. Off shares one NAT gateway and runs a single database. It decides what is duplicated across the zones in `azs`; it does not change how many zones there are. |
-| `kubernetes_version` | string | `1.36` | EKS version, 1.36 or later. Standard support runs to August 2027. |
-| `node_pools` | list(string) | `["general-purpose", "system"]` | The built-in Auto Mode NodePools to enable. At least one must stay on: the agents NodePool needs the `default` NodeClass that exists only while one is enabled. |
+| `kubernetes_version` | string | `1.36` | EKS version. Only 1.36 is accepted. Standard support runs to August 2027. |
+| `node_pools` | list(string) | `["general-purpose", "system"]` | The built-in Auto Mode NodePools to enable. At least one must stay on: the platform and Karpenter run on them. |
 | `admin_principal_arns` | list(string) | `[]` | Principals granted cluster admin, on top of whoever applies. Roles and users both work. Use the FULL pathful ARN: EKS rejects path-stripped SSO role ARNs. |
 | `plan_principal_arns` | list(string) | `[]` | Separate IAM roles for Terraform plans. Grants Kubernetes get/list/watch on named resource kinds, including Helm Secrets, but no exec or proxy subresources. AWS read permissions are managed by the caller. |
 | `viewer_principal_arns` | list(string) | `[]` | Principals granted cluster-wide read access. Same pathful-ARN rule. |
@@ -1153,6 +1132,7 @@ module "roko" {
 | `tls_certificate_arn` | string | `""` | ACM certificate the load balancer serves. Required when `tls_mode` is `provided`, ignored otherwise. |
 | `restrict_origin_to_cloudflare` | bool | `true` | Restricts the load balancer to Cloudflare's published ranges, read at apply time. Turn it off only for a deployment that does not sit behind Cloudflare. |
 | `extra_origin_cidrs` | list(string) | `[]` | Additional IPv4 CIDRs allowed to reach the load balancer, for reaching a locked-down origin directly. |
+| `preview_domain` | string | `""` | A registered domain of its own that live previews are served below. Setting it requests an ACM certificate, and the apply waits for its DNS record. See [Live previews](#live-previews). |
 
 ### Database
 
@@ -1160,21 +1140,41 @@ module "roko" {
 | --- | --- | --- | --- |
 | `db_instance_class` | string | `db.t4g.micro` | Postgres instance class. |
 | `db_allocated_storage` | number | `20` | Storage in GiB. |
+| `db_max_allocated_storage` | number | `null` | The size in GiB that storage autoscaling may grow the database to, with no downtime. Must be larger than `db_allocated_storage`. Null turns autoscaling off. |
 | `db_engine_version` | string | `17` | Postgres major version, or a full minor version to pin one. |
 | `db_apply_immediately` | bool | `false` | `true` applies an instance class, storage or credential change at once, with the reboot that implies, instead of in the maintenance window. |
 | `db_backup_retention_days` | number | `7` | Automated backup retention. |
 | `db_deletion_protection` | bool | `true` | Refuses to destroy the instance until turned off and applied. |
+| `db_statement_timeout_seconds` | number | `null` | Seconds after which Postgres cancels a statement on the API's connection pool. Migrations and the workflow engine are not limited. Null sets no limit. |
+| `db_idle_in_transaction_timeout_seconds` | number | `null` | Seconds after which Postgres ends a session of the API's connection pool that sits idle inside a transaction. Null sets no limit. |
+
+### API
+
+| Input | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `api_replicas` | number | `null` | API pods. Null keeps 2. |
+| `api_cpu_request` | string | `null` | CPU each API pod requests, such as `250m`. Null keeps `100m`. |
+| `api_db_pool_size` | number | `null` | The most database connections each API pod's pool opens. Null keeps 10. |
+
+Each API pod opens up to `api_db_pool_size` connections and 20 more for the
+workflow engine, a rolling update runs one extra pod, and the two central
+proxy pods open up to 10 each. Before you raise `api_replicas` or
+`api_db_pool_size`, check that the total fits the `max_connections` of
+`db_instance_class`, which `show max_connections` prints. A `db.t4g.micro`
+allows about 80. When one change raises both the instance class and the pool,
+set `db_apply_immediately = true` for that apply, so that the database is
+larger before the pods restart.
 
 ### Images and chart
 
 | Input | Type | Default | Purpose |
 | --- | --- | --- | --- |
 | `image_registry` | string | `registry.buildwithchorus.com/rokoplatform` | Registry the chart pulls from. The default is the Chorus registry, which needs the pull Secret. A new deployment sets `docker.io/rokoplatform` for its first apply. See [Pulling images through the Chorus registry](#pulling-images-through-the-chorus-registry). |
-| `image_names` | object | `{}` | Repository name per image: `api`, `web`, `agent`, `security_gateway`. Defaults are Docker Hub's. |
+| `image_names` | object | `{}` | Repository name per image: `api`, `web`, `agent`, `security_gateway`, `vm_session_launcher`, `vm_session_base`. Defaults are Docker Hub's. |
 | `image_tag` | string | `""` | Empty means the module's own version. Set only by a lane that builds its own images. |
 | `license` | object | null | `{ deployment_id, key }`, the pair Chorus issues. Sensitive: it reaches the state file. Set it to pull through the Chorus registry, and the module writes it to the cloud secret store and has the chart render the pull Secret. See [Pulling images through the Chorus registry](#pulling-images-through-the-chorus-registry). |
 | `license_from_api` | object | `{}` | `{ deployment_id, registry_host }`, both optional. On by default: the API writes the license it already holds to the license secret, and the license never reaches the state file. `license`, `image_pull_secret_name` or null turns it off. `deployment_id` overrides the id Chorus answers on the status report. `registry_host` defaults to `registry.buildwithchorus.com`. See [The API delivers the license by default](#the-api-delivers-the-license-by-default). |
-| `image_pull_secret_name` | string | `""` | Name of a dockerconfigjson Secret that something outside Terraform delivers to the `service` and `agents` namespaces. Use it instead of `license`, never with it. |
+| `image_pull_secret_name` | string | `""` | Name of a dockerconfigjson Secret that something outside Terraform delivers to the `service`, `agents` and `previews` namespaces. Use it instead of `license`, never with it. |
 | `chart_values` | any | `{}` | Merged over the computed chart values. Passed to Helm as a second values document, so the merge is deep. |
 | `external_secrets_chart_version` | string | `2.8.0` | external-secrets chart version. |
 | `keda_chart_version` | string | `2.20.2` | kedacore/keda chart version. KEDA scales the warm agent pool. |
@@ -1195,9 +1195,11 @@ Every name defaults to one derived from `name`, which is what a new deployment w
 | --- | --- | --- | --- |
 | `artifact_cors_origins` | list(string) | `[]` | Browser origins allowed to PUT/GET the uploads bucket through presigned URLs. Empty means `https://<ingress_host>` alone. |
 | `agent_bedrock_model_arns` | list(string) | any model in the account | Bedrock model and inference-profile ARNs the agent and API roles may invoke. |
-| `agent_checkpoint_prefix` | string | `sessions` | Key prefix session checkpoints are written under. Must match roko-api's `CHECKPOINT_PREFIX` (`sessions`). Both IAM grants are scoped to it. |
+| `agent_checkpoint_prefix` | string | `sessions` | Key prefix session checkpoints are written under. Must match roko-api's `CHECKPOINT_PREFIX` (`sessions`). The IAM grants for checkpoints are scoped to it. |
 | `agent_checkpoint_expiration_days` | number | `30` | Days after which a checkpoint object expires. An idle session can resume for this many days less 2. |
-| `agent_node_idle_timeout` | string | `30s` | How long an empty node on the agents NodePool stays up, as a Karpenter duration. |
+| `agent_node_idle_timeout` | string | `5m` | How long an empty session node stays up, as a Karpenter duration. |
+| `agent_node_cpu_limit` | number | `null` | The most vCPUs the session nodes may have together. A session that needs more waits. Null sets no limit. |
+| `agent_warm_pool_size` | number | `null` | The warm pool's ceiling: session pods plus spare nodes kept warm never exceed it. It does not limit sessions. Null keeps 3. |
 
 ### Budget and tagging
 
@@ -1217,7 +1219,7 @@ Every name defaults to one derived from `name`, which is what a new deployment w
 
 | Input | Type | Default | Purpose |
 | --- | --- | --- | --- |
-| `security_gateway` | object | `{}` | `enabled` (bool, `false`), `session_proxy` (string, `off`), `platform_hosts` (list(string), `[]`). See [Security gateway](#security-gateway). |
+| `security_gateway` | object | `{}` | `platform_hosts` (list(string), `[]`). See [Security gateway](#security-gateway). |
 
 ## Appendix B: `modules/aws` outputs
 
@@ -1229,6 +1231,8 @@ Every name defaults to one derived from `name`, which is what a new deployment w
 | `uploads_bucket`, `checkpoints_bucket` | Object storage the Artifacts, Prototypes and agent features use. |
 | `hostname` | The name this deployment serves, echoed back, so Ops knows the record to create. |
 | `ingress_hostname` | The load balancer address that record points at. The apply waits for it, so it is never empty on a successful apply. |
+| `preview_domain_validation_record` | The DNS record ACM looks for before it issues the certificate of `preview_domain`, as `{name, type, value}`. Null without one. |
+| `preview_domain_record` | The DNS record that leads `preview_domain` to the load balancer, as `{name, type, value}`. Null without one. |
 | `tls_secret_id` | The certificate the load balancer serves. Null unless `tls_mode` is `provided`. |
 | `origin_allowed_cidrs` | The Cloudflare ranges this apply allowed, as `{ipv4, ipv6}`, so drift is visible in a plan. |
 | `platform_version` | The release this module deploys. |
@@ -1271,7 +1275,7 @@ The same shape with Azure's own names. Four names are required rather than deriv
 | `postgres_sku_name` | string | `B_Standard_B1ms` | Flexible Server SKU. Burstable is the cheap default. |
 | `aks_subnet_cidr` | string | `""` | Subnet for AKS nodes and pods. Empty derives it from `vnet_cidr`. Set it only to match a subnet that already exists. |
 | `postgres_subnet_cidr` | string | `""` | Delegated subnet for the Flexible Server, same rule. |
-| `kubernetes_version` | string | `1.36` | AKS version, 1.32 or later. |
+| `kubernetes_version` | string | `1.36` | AKS version, 1.36 or later. |
 
 ### TLS and origin access
 
@@ -1280,6 +1284,7 @@ The same shape with Azure's own names. Four names are required rather than deriv
 | `tls_mode` | string | `self_signed` | `self_signed` writes the generated certificate straight into the TLS Secret `ingress-nginx` reads. `provided` creates that Secret empty, ignores its value afterwards, and serves whatever is dropped in. |
 | `restrict_origin_to_cloudflare` | bool | `true` | Restricts the controller's `loadBalancerSourceRanges` to Cloudflare's published ranges, read at apply time. |
 | `extra_origin_cidrs` | list(string) | `[]` | Additional CIDRs allowed to reach the load balancer. |
+| `preview_domain` | string | `""` | A registered domain of its own that live previews are served below. Its certificate follows `tls_mode`. See [Live previews](#live-previews). |
 | `ingress_nginx_chart_version` | string | `4.11.3` | AKS ships no load balancer controller, so the module installs the one the Ingress names. |
 | `ingress_nginx_external_traffic_policy` | string | `Cluster` | `externalTrafficPolicy` of the controller's Service. `Local` preserves the client address. The Service is patched in place, so changing it keeps the load balancer IP. |
 
@@ -1288,14 +1293,15 @@ The same shape with Azure's own names. Four names are required rather than deriv
 | Input | Type | Default | Purpose |
 | --- | --- | --- | --- |
 | `image_registry` | string | `registry.buildwithchorus.com/rokoplatform` | Registry the chart pulls from. The default is the Chorus registry, which needs the pull Secret. A new deployment sets `docker.io/rokoplatform` for its first apply. See [Pulling images through the Chorus registry](#pulling-images-through-the-chorus-registry). |
-| `image_names` | object | `{}` | Repository name per image: `api`, `web`, `agent`, `security_gateway`. |
+| `image_names` | object | `{}` | Repository name per image: `api`, `web`, `agent`, `security_gateway`, `vm_session_launcher`, `vm_session_base`. |
 | `image_tag` | string | `""` | Empty means the module's own version. |
 | `license` | object | null | `{ deployment_id, key }`, the pair Chorus issues. Sensitive: it reaches the state file. Set it to pull through the Chorus registry, and the module writes it to the cloud secret store and has the chart render the pull Secret. See [Pulling images through the Chorus registry](#pulling-images-through-the-chorus-registry). |
 | `license_from_api` | object | `{}` | `{ deployment_id, registry_host }`, both optional. On by default: the API writes the license it already holds to the `registry-license` secret as an identity of its own, and the license never reaches the state file. `license`, `image_pull_secret_name` or null turns it off. See [The API delivers the license by default](#the-api-delivers-the-license-by-default). |
-| `image_pull_secret_name` | string | `""` | Name of a dockerconfigjson Secret that something outside Terraform delivers to the `service` and `agents` namespaces. Use it instead of `license`, never with it. |
+| `image_pull_secret_name` | string | `""` | Name of a dockerconfigjson Secret that something outside Terraform delivers to the `service`, `agents` and `previews` namespaces. Use it instead of `license`, never with it. |
 | `chart_values` | any | `{}` | Merged deeply over the computed chart values. |
 | `uploads_container_name` | string | `uploads` | Blob container shared by artifacts and prototypes. |
 | `checkpoints_container_name` | string | `agent-checkpoints` | Private container for agent checkpoint archives. |
+| `agent_checkpoint_expiration_days` | number | null | Days after its last write at which a session checkpoint is deleted. Null keeps every one. Set at least 30. |
 | `artifact_cors_origins` | list(string) | `[]` | Origins allowed to PUT/GET blobs through SAS URLs. Empty means `https://<ingress_host>` alone. |
 | `external_secrets_chart_version` | string | `2.8.0` | external-secrets chart version. |
 
@@ -1321,8 +1327,8 @@ The same shape with Azure's own names. Four names are required rather than deriv
 
 | Input | Type | Default | Purpose |
 | --- | --- | --- | --- |
-| `agent_node_idle_timeout` | string | `30s` | How long an empty node on the agents NodePool stays up, as a Karpenter duration. NAP shape only. |
-| `agent_node_class_name` | string | `default` | The `AKSNodeClass` the agents NodePool provisions from. `default` makes the module create and use the class `agents`. NAP shape only. |
+| `agent_node_idle_timeout` | string | `10m` | How long an empty session node stays up, as a Karpenter duration. NAP shape only. |
+| `agent_node_cpu_limit` | number | `null` | The most vCPUs the session nodes may have together. A session that needs more waits. Null sets no limit. NAP shape only. |
 | `roles_granted_by_client` | set(string) | `null` | `null`: Terraform creates the AKS subnet role assignment. A set: the client creates it by hand, and each entry names a `required_role_assignments` row that is in place; the keys are `aks-subnet` and `registry-license`. Without `aks-subnet` the cluster keeps the pre-NAP shape. Without `registry-license` the API cannot deliver the license, and it logs that. See "Clients that grant roles themselves". |
 | `key_vault_authorization` | string | `rbac` | `rbac` grants through role assignments. `access_policy` grants through vault access policies, which Contributor alone can write. Switching an existing vault needs `roleAssignments/write` in either direction, so choose before the first apply. |
 | `key_vault_soft_delete_retention_days` | number | `7` | How long a deleted vault, and a deleted secret in it, can be recovered. 7 to 90. |
@@ -1340,7 +1346,7 @@ The same shape with Azure's own names. Four names are required rather than deriv
 
 | Input | Type | Default | Purpose |
 | --- | --- | --- | --- |
-| `security_gateway` | object | `{}` | `enabled` (bool, `false`), `session_proxy` (string, `off`), `platform_hosts` (list(string), `[]`). See [Security gateway](#security-gateway). |
+| `security_gateway` | object | `{}` | `platform_hosts` (list(string), `[]`). See [Security gateway](#security-gateway). |
 
 ## Appendix D: `modules/azure` outputs
 
@@ -1355,6 +1361,8 @@ The names match `modules/aws` wherever the thing behind them matches, so a calle
 | `uploads_bucket`, `checkpoints_bucket` | The two Blob containers. |
 | `hostname` | The name this deployment serves. |
 | `ingress_hostname` | The controller's load balancer IP. On Azure the record is an `A`, not a `CNAME`. The apply waits for it. |
+| `preview_domain_record` | The DNS record that leads `preview_domain` to the ingress address, as `{name, type, value}`. Null without one. |
+| `preview_domain_tls_secret_id` | The Secret to put the certificate of `preview_domain` into. Null unless `tls_mode` is `provided` and there is a preview domain. |
 | `tls_secret_id` | The Secret to drop a certificate into. Null unless `tls_mode` is `provided`. |
 | `origin_allowed_cidrs` | The Cloudflare ranges this apply allowed. |
 | `platform_version` | The release this module deploys. |
@@ -1396,7 +1404,7 @@ To hold a deployment steady at one release, pin to the semver tag:
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.7.1"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.8.0"
   # ... rest of the configuration
 }
 ```
@@ -1407,7 +1415,7 @@ To roll back to an earlier release, change the `ref` to that semver and apply ag
 
 ```hcl
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.7.1"  # rolled back
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.8.0"  # rolled back
   # ... rest of the configuration
 }
 

@@ -58,12 +58,16 @@ provider "helm" {
 }
 
 module "roko" {
-  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.7.1"
+  source = "git::https://github.com/ROKOLabs/platform-ops.git//platform/deploy/tf/modules/aws?ref=1.8.0"
 
   name         = "acme-prod" # CHANGE ME
   region       = "us-east-1" # CHANGE ME, together with the provider above
   azs          = ["us-east-1a", "us-east-1b", "us-east-1c"]
   ingress_host = "acme.rokolabs.ai" # CHANGE ME
+
+  # Live Previews need a registered domain of their own. The apply that sets it
+  # waits for a DNS record. See "Live previews" in the README.
+  # preview_domain = "acme-previews.net"
 
   # The default registry is the Chorus registry gateway, which needs the
   # deployment's license. A new deployment has none saved yet, so its first
@@ -105,6 +109,10 @@ module "roko" {
 # The two values Ops needs to create the DNS record.
 output "hostname" { value = module.roko.hostname }
 output "ingress_hostname" { value = module.roko.ingress_hostname }
+
+# The two records of `preview_domain`, both null without one.
+output "preview_domain_validation_record" { value = module.roko.preview_domain_validation_record }
+output "preview_domain_record" { value = module.roko.preview_domain_record }
 
 # The token that starts the first root session, before the deployment has an
 # Identity Provider: `terraform output -raw root_token`.

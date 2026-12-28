@@ -1,9 +1,7 @@
 # ── Security gateway ─────────────────────────────────────────────────────────
 #
-# The gateway agent sessions reach the internet through (Chorus CR-1002). Off by
-# default: with `security_gateway.enabled` false the chart values carry no
-# gateway or `egress` key, so the charts render no gateway, no session rule and
-# no proxy on sessions.
+# The shared gateway (Chorus CR-1002), for the images roko-api downloads for a
+# project. A session VM has its own (CR-1457).
 #
 # Two Key Vault secrets, both read by roko-api and the gateway through the
 # chart's ExternalSecrets, so their JSON keys are part of the contract:
@@ -17,8 +15,6 @@
 # signed with the old key stop working at once, so restart running sessions.
 
 locals {
-  security_gateway_enabled = var.security_gateway.enabled
-
   # The Chorus registry gateway serves the api, web and agent images only, and
   # the security gateway pod carries no pull Secret. So with `image_registry`
   # on the registry gateway this image still comes from Docker Hub. A
@@ -28,40 +24,39 @@ locals {
   # Hosts a session in a Blocklist or Allowed hosts only project always
   # reaches: the Foundry model API, the checkpoint storage account and Entra
   # ID, which the workload identity exchanges its token with.
-  security_gateway_platform_hosts = local.security_gateway_enabled ? distinct(concat([
+  security_gateway_platform_hosts = distinct(concat([
     "${module.foundry.account_name}.services.ai.azure.com",
     "${module.storage.account_name}.blob.core.windows.net",
     "login.microsoftonline.com",
-  ], var.security_gateway.platform_hosts)) : []
+  ], var.security_gateway.platform_hosts))
 
-  security_gateway_signing_kid = local.security_gateway_enabled ? "${local.resource_prefix}-${substr(sha256(tls_private_key.egress_signing[0].public_key_pem), 0, 12)}" : ""
+  security_gateway_signing_kid = "${local.resource_prefix}-${substr(sha256(tls_private_key.egress_signing.public_key_pem), 0, 12)}"
   # The public key is the raw 32 bytes: the SPKI DER header is 12 bytes, 16
   # base64 characters, so it is cut off as text. The private key stays in
   # PKCS #8 DER form, which roko-api accepts.
-  security_gateway_private_b64 = local.security_gateway_enabled ? replace(tls_private_key.egress_signing[0].private_key_pem_pkcs8, "/-----[A-Z ]+-----|\\s/", "") : ""
-  security_gateway_public_b64  = local.security_gateway_enabled ? substr(replace(tls_private_key.egress_signing[0].public_key_pem, "/-----[A-Z ]+-----|\\s/", ""), 16, -1) : ""
+  security_gateway_private_b64 = replace(tls_private_key.egress_signing.private_key_pem_pkcs8, "/-----[A-Z ]+-----|\\s/", "")
+  security_gateway_public_b64  = substr(replace(tls_private_key.egress_signing.public_key_pem, "/-----[A-Z ]+-----|\\s/", ""), 16, -1)
 
   # Merged into the API's chart values in main.tf.
-  security_gateway_api_values = local.security_gateway_enabled ? {
+  security_gateway_api_values = {
     egress = {
-      checkSecretName      = azurerm_key_vault_secret.egress_check[0].name
-      signingKeySecretName = azurerm_key_vault_secret.egress_signing_key[0].name
+      checkSecretName      = azurerm_key_vault_secret.egress_check.name
+      signingKeySecretName = azurerm_key_vault_secret.egress_signing_key.name
       gatewayUrl           = "http://roko-security-gateway.${module.cluster_config.service_namespace}.svc.cluster.local:3128"
       platformHosts        = local.security_gateway_platform_hosts
-      sessionProxy         = var.security_gateway.session_proxy
-      # The session rule goes on with the session proxy, never before it.
+      sessionProxy         = "all"
       sessionPolicy = {
-        enabled = var.security_gateway.session_proxy != "off"
+        enabled = true
         otel = {
           enabled   = local.telemetry_enabled
           namespace = coalesce(one(module.telemetry[*].namespace), "telemetry")
         }
       }
     }
-  } : {}
+  }
 
   # Merged into the umbrella chart's values in main.tf.
-  security_gateway_chart_values = local.security_gateway_enabled ? {
+  security_gateway_chart_values = {
     securityGateway = merge(
       {
         enabled = true
@@ -70,37 +65,33 @@ locals {
           tag        = local.image_tag
         }
         secrets     = { storeName = "azure-key-vault" }
-        checkSecret = { secretName = azurerm_key_vault_secret.egress_check[0].name }
-        signingKey  = { secretName = azurerm_key_vault_secret.egress_signing_key[0].name }
+        checkSecret = { secretName = azurerm_key_vault_secret.egress_check.name }
+        signingKey  = { secretName = azurerm_key_vault_secret.egress_signing_key.name }
       },
       local.telemetry_chart_values,
     )
-  } : {}
+  }
 }
 
 resource "random_password" "egress_check" {
-  count   = local.security_gateway_enabled ? 1 : 0
   length  = 48
   special = false
 }
 
 resource "azurerm_key_vault_secret" "egress_check" {
-  count        = local.security_gateway_enabled ? 1 : 0
   name         = "egress-check"
   key_vault_id = module.keyvault.vault_id
-  value        = jsonencode({ EGRESS_CHECK_SECRET = random_password.egress_check[0].result })
+  value        = jsonencode({ EGRESS_CHECK_SECRET = random_password.egress_check.result })
 
   # The grant must exist and have propagated, as for the other secrets.
   depends_on = [module.keyvault]
 }
 
 resource "tls_private_key" "egress_signing" {
-  count     = local.security_gateway_enabled ? 1 : 0
   algorithm = "ED25519"
 }
 
 resource "azurerm_key_vault_secret" "egress_signing_key" {
-  count        = local.security_gateway_enabled ? 1 : 0
   name         = "egress-signing-key"
   key_vault_id = module.keyvault.vault_id
   value = jsonencode({

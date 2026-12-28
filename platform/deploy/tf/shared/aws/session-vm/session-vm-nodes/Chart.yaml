@@ -1,0 +1,5 @@
+apiVersion: v2
+name: session-vm-nodes
+description: AWS dev's KVM device plugin for the session VM pool (Chorus CR-1291).
+type: application
+version: 0.1.0

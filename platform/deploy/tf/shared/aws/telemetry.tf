@@ -1,8 +1,9 @@
 # ── Telemetry ────────────────────────────────────────────────────────────────
 #
 # The shared `../telemetry` collector, plus what only AWS has: RDS host metrics
-# from CloudWatch, read by a YACE sidecar on the gateway under its own Pod
-# Identity role, and the Secrets Manager secret the export headers come from.
+# from CloudWatch and the jobs in `telemetry_cloudwatch_jobs`, read by a YACE
+# sidecar on the gateway under its own Pod Identity role, and the Secrets
+# Manager secret the export headers come from.
 # `telemetry.enabled = false` removes every resource in this file and the API's
 # OTLP endpoint with them.
 
@@ -33,7 +34,7 @@ locals {
   yace_config = yamlencode({
     apiVersion   = "v1alpha1"
     "sts-region" = var.region
-    static = [{
+    static = concat([{
       name       = "rds"
       namespace  = "AWS/RDS"
       regions    = [var.region]
@@ -44,7 +45,7 @@ locals {
         period     = 300
         length     = 300
       }]
-    }]
+    }], var.telemetry_cloudwatch_jobs)
   })
 }
 

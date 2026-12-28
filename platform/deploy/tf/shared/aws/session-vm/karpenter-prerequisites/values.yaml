@@ -1,0 +1,2 @@
+# The manifests to apply. Terraform sets them (../karpenter.tf).
+objects: []

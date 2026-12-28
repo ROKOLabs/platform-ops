@@ -1,9 +1,7 @@
 # ── Security gateway ─────────────────────────────────────────────────────────
 #
-# The gateway agent sessions reach the internet through (Chorus CR-1002). Off by
-# default: with `security_gateway.enabled` false the chart values carry no
-# gateway or `egress` key, so the charts render no gateway, no session rule and
-# no proxy on sessions.
+# The shared gateway (Chorus CR-1002), for the images roko-api downloads for a
+# project. A session VM has its own (CR-1457).
 #
 # Two secrets, both read by roko-api and the gateway through the chart's
 # ExternalSecrets, so their JSON keys are part of the contract:
@@ -17,7 +15,7 @@
 # signed with the old key stop working at once, so restart running sessions.
 
 locals {
-  security_gateway_enabled = var.security_gateway.enabled
+  security_gateway_enabled = var.manage_session_infrastructure
 
   # The Chorus registry gateway serves the api, web and agent images only, and
   # the security gateway pod carries no pull Secret. So with `image_registry`
@@ -50,10 +48,9 @@ locals {
       signingKeySecretName = aws_secretsmanager_secret.egress_signing_key[0].name
       gatewayUrl           = "http://roko-security-gateway.${kubernetes_namespace_v1.service.metadata[0].name}.svc.cluster.local:3128"
       platformHosts        = local.security_gateway_platform_hosts
-      sessionProxy         = var.security_gateway.session_proxy
-      # The session rule goes on with the session proxy, never before it.
+      sessionProxy         = "all"
       sessionPolicy = {
-        enabled = var.security_gateway.session_proxy != "off"
+        enabled = true
         otel = {
           enabled   = local.telemetry_enabled
           namespace = local.telemetry_namespace

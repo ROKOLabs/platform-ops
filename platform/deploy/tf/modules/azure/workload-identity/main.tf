@@ -5,11 +5,11 @@
 # scopes what that identity can do. No keys anywhere; DefaultAzureCredential
 # resolves the token in-pod.
 #
-# Four identities serve three ServiceAccounts, and a fifth serves the
+# Four identities serve four ServiceAccounts, and a fifth serves the
 # telemetry gateway when telemetry is enabled:
 #   - api              → Storage Blob Data Contributor on the storage account
 #                        and Foundry User on the Foundry account
-#                        (used by roko-api and the agent Jobs)
+#                        (used by roko-api, the agent Jobs and Live Previews)
 #   - tickets          → Azure DevOps Boards access granted by an organization
 #                        administrator (used only by roko-api)
 #   - registry-license → write access to the one license secret in the vault,
@@ -41,6 +41,15 @@ resource "azurerm_federated_identity_credential" "agent" {
   audience            = ["api://AzureADTokenExchange"]
   issuer              = var.oidc_issuer_url
   subject             = "system:serviceaccount:${var.agents_namespace}:${var.agent_service_account}"
+}
+
+resource "azurerm_federated_identity_credential" "preview" {
+  name                = "${var.name}-preview"
+  resource_group_name = var.resource_group_name
+  parent_id           = azurerm_user_assigned_identity.api.id
+  audience            = ["api://AzureADTokenExchange"]
+  issuer              = var.oidc_issuer_url
+  subject             = "system:serviceaccount:${var.previews_namespace}:${var.preview_service_account}"
 }
 
 # Read deployed models and invoke them through the Foundry data plane. Use the

@@ -28,10 +28,6 @@ moved {
   to   = module.implementation.azurerm_role_assignment.kubelet_acr_pull
 }
 moved {
-  from = helm_release.agent_node_pool
-  to   = module.implementation.helm_release.agent_node_pool
-}
-moved {
   from = helm_release.ingress_nginx
   to   = module.implementation.helm_release.ingress_nginx
 }
@@ -118,4 +114,20 @@ moved {
 moved {
   from = azurerm_key_vault_secret.registry_license
   to   = module.implementation.azurerm_key_vault_secret.registry_license
+}
+moved {
+  from = helm_release.vm_session_nodes
+  to   = module.implementation.helm_release.vm_session_nodes
+}
+moved {
+  from = tls_private_key.previews
+  to   = module.implementation.tls_private_key.previews
+}
+moved {
+  from = tls_self_signed_cert.previews
+  to   = module.implementation.tls_self_signed_cert.previews
+}
+moved {
+  from = kubernetes_secret_v1.previews_tls
+  to   = module.implementation.kubernetes_secret_v1.previews_tls
 }

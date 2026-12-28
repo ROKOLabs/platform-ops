@@ -1,0 +1,11 @@
+# What a pod on AWS dev's session VM pool needs to open /dev/kvm without
+# privilege (Chorus CR-1291). The pool itself is in session-vm-nodes.tf, which
+# also sets `name`, the pool's name, and `devicePlugin.kvmOwner`.
+
+devicePlugin:
+  # squat/generic-device-plugin, Apache-2.0, revision 55c8dd3 (2026-12-08).
+  image: ghcr.io/squat/generic-device-plugin@sha256:d057111a08c73fb0dee609fbc24666e58d9786732f96d74e05674c989e30c441
+  # Pods on one node that may hold /dev/kvm at once.
+  count: 10
+  # Makes the device file the plugin hands out. busybox 1.36.
+  setupImage: public.ecr.aws/docker/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662

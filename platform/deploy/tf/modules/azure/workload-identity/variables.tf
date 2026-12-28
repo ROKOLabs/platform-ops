@@ -71,6 +71,18 @@ variable "agent_service_account" {
   default     = "agent"
 }
 
+variable "previews_namespace" {
+  description = "Namespace of the Live Preview ServiceAccount."
+  type        = string
+  default     = "previews"
+}
+
+variable "preview_service_account" {
+  description = "ServiceAccount used by the Jobs of Live Previews."
+  type        = string
+  default     = "preview"
+}
+
 variable "external_secrets_namespace" {
   type    = string
   default = "external-secrets"

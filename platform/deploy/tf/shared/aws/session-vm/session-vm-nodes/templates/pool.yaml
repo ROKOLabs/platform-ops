@@ -1,0 +1,5 @@
+{{- if .Values.nodeClass }}
+{{ toYaml .Values.nodeClass }}
+---
+{{ toYaml .Values.nodePool }}
+{{- end }}

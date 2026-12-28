@@ -26,13 +26,9 @@ variable "roles_granted_by_client" {
   type        = set(string)
 }
 
-variable "agents_pool" {
-  description = "VM size, OS and workload runtime of the fixed `agents` pool. The composed module sets them for AKS Pod Sandboxing. A null OS or runtime keeps the AKS default."
-  type = object({
-    vm_size          = string
-    os_sku           = string
-    workload_runtime = string
-  })
+variable "session_pool" {
+  description = "The value of the fixed pool's roko.dev/agent-pool label and taint, which session pods select."
+  type        = string
 }
 
 variable "node_count" {

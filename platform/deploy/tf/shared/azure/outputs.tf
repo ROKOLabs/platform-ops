@@ -121,6 +121,20 @@ output "ingress_hostname" {
   value       = data.kubernetes_service_v1.ingress_nginx.status[0].load_balancer[0].ingress[0].ip
 }
 
+output "preview_domain_record" {
+  description = "The DNS record that leads `preview_domain` to this deployment, as `{name, type, value}`. Null without a preview domain."
+  value = var.preview_domain == "" ? null : {
+    name  = "*.${var.preview_domain}"
+    type  = "A"
+    value = data.kubernetes_service_v1.ingress_nginx.status[0].load_balancer[0].ingress[0].ip
+  }
+}
+
+output "preview_domain_tls_secret_id" {
+  description = "The Secret in the `service` namespace to put the certificate for `*.<preview_domain>` into. Null unless `tls_mode` is `provided` and there is a preview domain."
+  value       = var.tls_mode == "provided" ? one(kubernetes_secret_v1.previews_tls[*].metadata[0].name) : null
+}
+
 output "tls_secret_id" {
   description = "The Secret to drop a certificate into. Null unless `tls_mode` is `provided`."
   value       = var.tls_mode == "provided" ? kubernetes_secret_v1.origin_tls.metadata[0].name : null

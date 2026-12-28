@@ -39,6 +39,20 @@ output "ingress_hostname" {
   value       = data.aws_lb.platform.dns_name
 }
 
+output "preview_domain_validation_record" {
+  description = "The DNS record that proves to ACM that you own `preview_domain`, as `{name, type, value}`. Keep it: ACM renews the certificate by it. Null without a preview domain."
+  value       = local.preview_validation_record
+}
+
+output "preview_domain_record" {
+  description = "The DNS record that leads `preview_domain` to this deployment, as `{name, type, value}`. Null without a preview domain."
+  value = var.preview_domain == "" ? null : {
+    name  = "*.${var.preview_domain}"
+    type  = "CNAME"
+    value = data.aws_lb.platform.dns_name
+  }
+}
+
 output "tls_secret_id" {
   description = "The ACM certificate the load balancer serves. Null unless `tls_mode` is `provided`, where the deployment supplies it."
   value       = var.tls_mode == "provided" ? var.tls_certificate_arn : null
@@ -130,6 +144,11 @@ data "aws_lb" "platform" {
   }
 
   depends_on = [terraform_data.wait_for_load_balancer]
+}
+
+output "nat_public_ips" {
+  description = "The addresses every pod and session leaves the VPC from."
+  value       = module.network.nat_public_ips
 }
 
 output "vpc_id" { value = module.network.vpc_id }

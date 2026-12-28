@@ -1,0 +1,10 @@
+{{- if .Values.nap }}
+# Plain containers on Ubuntu, not Kata: Kata's nodes run Microsoft's hypervisor
+# and have no /dev/kvm.
+apiVersion: karpenter.azure.com/v1beta1
+kind: AKSNodeClass
+metadata:
+  name: {{ .Values.name }}
+spec:
+  imageFamily: Ubuntu
+{{- end }}

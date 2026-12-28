@@ -105,19 +105,21 @@ resource "azurerm_kubernetes_cluster" "this" {
 }
 
 # Before the subnet grant there is no NAP, so agent Jobs keep the fixed user
-# pool they had before NAP: one three-CPU, 8Gi agent per D4s_v5 node, reserved
+# pool they had before NAP: one three-CPU, 8Gi agent per node, reserved
 # by the taint for Jobs that opt in through the chart's agents.nodePool value.
-# The sizing is fixed because this shape is transitional. The composed module
-# picks the size, OS and runtime (agent-warm-pool.tf).
+# The sizing is fixed because this shape is transitional. An Es_v5 node on
+# Ubuntu can run a nested VM, which each session is.
 resource "azurerm_kubernetes_cluster_node_pool" "agents" {
   count = local.nap ? 0 : 1
 
-  name                  = "agents"
+  # Releases before Firecracker named it `agents`. A new name makes a new pool:
+  # an existing one may refuse another workload_runtime.
+  name                  = "firecracker"
   kubernetes_cluster_id = azurerm_kubernetes_cluster.this.id
   orchestrator_version  = var.kubernetes_version
-  vm_size               = var.agents_pool.vm_size
-  os_sku                = var.agents_pool.os_sku
-  workload_runtime      = var.agents_pool.workload_runtime
+  vm_size               = "Standard_E4s_v5"
+  os_sku                = "Ubuntu"
+  workload_runtime      = "OCIContainer"
   vnet_subnet_id        = var.aks_subnet_id
   mode                  = "User"
   # The provider changes vm_size by rotating the nodes through a pool of this
@@ -131,9 +133,9 @@ resource "azurerm_kubernetes_cluster_node_pool" "agents" {
   zones                = var.zones
 
   node_labels = {
-    "roko.dev/agent-pool" = "agents"
+    "roko.dev/agent-pool" = var.session_pool
   }
-  node_taints = ["roko.dev/agent-pool=agents:NoSchedule"]
+  node_taints = ["roko.dev/agent-pool=${var.session_pool}:NoSchedule"]
 
   tags = merge(var.tags, { Workload = "agents" })
 

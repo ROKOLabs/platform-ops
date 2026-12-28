@@ -62,6 +62,14 @@ output "ingress_hostname" {
   value = module.implementation.ingress_hostname
 }
 
+output "preview_domain_record" {
+  value = module.implementation.preview_domain_record
+}
+
+output "preview_domain_tls_secret_id" {
+  value = module.implementation.preview_domain_tls_secret_id
+}
+
 output "tls_secret_id" {
   value = module.implementation.tls_secret_id
 }

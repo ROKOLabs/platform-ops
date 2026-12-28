@@ -32,6 +32,13 @@ resource "kubernetes_namespace_v1" "agents" {
   }
 }
 
+# The VMs of Live Previews. As above, roko-api creates what runs inside.
+resource "kubernetes_namespace_v1" "previews" {
+  metadata {
+    name = var.previews_namespace
+  }
+}
+
 resource "helm_release" "external_secrets" {
   name       = "external-secrets"
   namespace  = kubernetes_namespace_v1.external_secrets.metadata[0].name
@@ -62,4 +69,16 @@ resource "helm_release" "external_secrets" {
   wait            = true
   atomic          = true
   cleanup_on_fail = true
+}
+
+# A NetworkPolicy sees the addresses behind a Service. On AKS, those of the
+# Service `kubernetes` are public.
+data "kubernetes_endpoints_v1" "kubernetes_api" {
+  metadata {
+    name      = "kubernetes"
+    namespace = "default"
+  }
+
+  # The first plan has no cluster to read from.
+  depends_on = [kubernetes_namespace_v1.service]
 }

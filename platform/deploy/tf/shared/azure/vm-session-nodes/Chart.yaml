@@ -1,0 +1,5 @@
+apiVersion: v2
+name: vm-session-nodes
+description: Nodes for Firecracker session VMs (Chorus CR-1291).
+type: application
+version: 0.1.0

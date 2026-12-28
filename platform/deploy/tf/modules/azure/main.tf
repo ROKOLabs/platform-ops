@@ -22,6 +22,7 @@ module "implementation" {
   tls_mode                              = var.tls_mode
   restrict_origin_to_cloudflare         = var.restrict_origin_to_cloudflare
   extra_origin_cidrs                    = var.extra_origin_cidrs
+  preview_domain                        = var.preview_domain
   ingress_nginx_chart_version           = var.ingress_nginx_chart_version
   ingress_nginx_external_traffic_policy = var.ingress_nginx_external_traffic_policy
   image_registry                        = var.image_registry
@@ -34,6 +35,7 @@ module "implementation" {
   chart_values                          = var.chart_values
   uploads_container_name                = var.uploads_container_name
   checkpoints_container_name            = var.checkpoints_container_name
+  agent_checkpoint_expiration_days      = var.agent_checkpoint_expiration_days
   artifact_cors_origins                 = var.artifact_cors_origins
   foundry                               = var.foundry
   telemetry                             = var.telemetry
@@ -43,7 +45,7 @@ module "implementation" {
   key_vault_soft_delete_retention_days  = var.key_vault_soft_delete_retention_days
   extra_secrets_officer_object_ids      = var.extra_secrets_officer_object_ids
   agent_node_idle_timeout               = var.agent_node_idle_timeout
-  agent_node_class_name                 = var.agent_node_class_name
+  agent_node_cpu_limit                  = var.agent_node_cpu_limit
   external_secrets_chart_version        = var.external_secrets_chart_version
   tags                                  = var.tags
 }

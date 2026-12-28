@@ -1,0 +1,87 @@
+# Gives /dev/kvm to a pod that asks for roko.dev/kvm, so the pod needs no
+# privilege.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ .Values.name }}-kvm-device-plugin
+spec:
+  selector:
+    matchLabels:
+      app: {{ .Values.name }}-kvm-device-plugin
+  template:
+    metadata:
+      labels:
+        app: {{ .Values.name }}-kvm-device-plugin
+    spec:
+      nodeSelector:
+        roko.dev/agent-pool: {{ .Values.name | quote }}
+      tolerations:
+        - key: roko.dev/agent-pool
+          operator: Equal
+          value: {{ .Values.name | quote }}
+          effect: NoSchedule
+      priorityClassName: system-node-critical
+      automountServiceAccountToken: false
+      # containerd gives a pod's device the owner and mode of the file the plugin
+      # names. So the plugin names a copy of the node's /dev/kvm owned by the
+      # launcher's user, and the pod needs no group whose number the node picks.
+      initContainers:
+        - name: kvm-device-file
+          image: {{ .Values.devicePlugin.setupImage }}
+          command:
+            - sh
+            - -euc
+            - |
+              set -- $(stat -c '%t %T' /host/dev/kvm)
+              rm -f /var/lib/roko-kvm/kvm.new
+              mknod -m 0600 /var/lib/roko-kvm/kvm.new c "$((0x$1))" "$((0x$2))"
+              chown {{ int .Values.devicePlugin.kvmOwner }}:{{ int .Values.devicePlugin.kvmOwner }} /var/lib/roko-kvm/kvm.new
+              mv -f /var/lib/roko-kvm/kvm.new /var/lib/roko-kvm/kvm
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN, MKNOD]
+          volumeMounts:
+            - name: dev
+              mountPath: /host/dev
+              readOnly: true
+            - name: device-file
+              mountPath: /var/lib/roko-kvm
+      containers:
+        - name: device-plugin
+          image: {{ .Values.devicePlugin.image }}
+          args:
+            - --domain=roko.dev
+            - --device
+            - {{ dict "name" "kvm" "groups" (list (dict "count" .Values.devicePlugin.count "paths" (list (dict "path" "/var/lib/roko-kvm/kvm" "mountPath" "/dev/kvm")))) | toJson | quote }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 20Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: device-plugins
+              mountPath: /var/lib/kubelet/device-plugins
+            - name: device-file
+              mountPath: /var/lib/roko-kvm
+              readOnly: true
+      volumes:
+        - name: device-plugins
+          hostPath:
+            path: /var/lib/kubelet/device-plugins
+        - name: dev
+          hostPath:
+            path: /dev
+        - name: device-file
+          hostPath:
+            path: /var/lib/roko-kvm
+            type: DirectoryOrCreate

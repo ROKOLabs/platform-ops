@@ -52,7 +52,7 @@ variable "high_availability" {
 # ── Cluster access ───────────────────────────────────────────────────────────
 
 variable "node_pools" {
-  description = "The built-in EKS Auto Mode NodePools to enable: `general-purpose`, `system`, or both. At least one must stay on: EKS provisions the `default` NodeClass the agents NodePool references only while one is enabled, and the plan fails otherwise."
+  description = "The built-in EKS Auto Mode NodePools to enable: `general-purpose`, `system`, or both. At least one must stay on: the platform and the Karpenter that starts the session VM nodes run on them."
   type        = list(string)
   default     = ["general-purpose", "system"]
 
@@ -60,16 +60,21 @@ variable "node_pools" {
     condition     = alltrue([for pool in var.node_pools : contains(["general-purpose", "system"], pool)])
     error_message = "node_pools accepts only \"general-purpose\" and \"system\"."
   }
+
+  validation {
+    condition     = length(var.node_pools) > 0
+    error_message = "node_pools needs at least one pool: the platform and Karpenter run on it."
+  }
 }
 
 variable "kubernetes_version" {
-  description = "EKS Kubernetes version, 1.36 or later: each agent session runs in its own VM through Nitro Sandboxes, which EKS Auto Mode runs from 1.36 (Chorus CR-987). 1.36 leaves standard support in August 2027; a version already near its end date puts a deployment into an upgrade or into extended-support pricing shortly after it is created."
+  description = "EKS Kubernetes version. Only 1.36: the add-ons and the Karpenter release that run the session VM nodes are pinned for it. 1.36 leaves standard support in August 2027."
   type        = string
   default     = "1.36"
 
   validation {
-    condition     = tonumber(split(".", var.kubernetes_version)[1]) >= 36
-    error_message = "kubernetes_version must be 1.36 or later, the first version EKS Auto Mode runs Nitro Sandboxes on. Upgrade one minor version per apply."
+    condition     = var.kubernetes_version == "1.36"
+    error_message = "kubernetes_version must be 1.36, the version the session VM nodes' add-ons are pinned for. Upgrade one minor version per apply."
   }
 }
 
@@ -127,6 +132,22 @@ variable "extra_origin_cidrs" {
   default     = []
 }
 
+variable "preview_domain" {
+  description = "A registered domain of its own that Live Previews are served below, for example `acme-previews.net`. Not a subdomain of the domain Chorus is on: the app refuses one. Setting it requests an ACM certificate for `*.<domain>`, and the apply waits up to 20 minutes for the DNS record that proves you own it, which the log and the `preview_domain_validation_record` output name. `preview_domain_record` names the record that leads the domain to the load balancer. An operator then enters the domain in Settings, Deployment, General. Empty: the deployment has no domain for previews, so they stay off."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.preview_domain == "" || can(regex("^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]([a-z0-9-]*[a-z0-9])?$", var.preview_domain))
+    error_message = "preview_domain is a domain in lower case, such as acme-previews.net, without `*.` or https://."
+  }
+
+  validation {
+    condition     = var.preview_domain == "" || !(endswith(".${var.preview_domain}", ".${var.ingress_host}") || endswith(".${var.ingress_host}", ".${var.preview_domain}"))
+    error_message = "preview_domain must be a separate registered domain, neither above nor below ingress_host: previews run other people's code, and a browser would send them Chorus's cookies."
+  }
+}
+
 # ── Database ─────────────────────────────────────────────────────────────────
 
 variable "db_instance_class" {
@@ -139,6 +160,17 @@ variable "db_allocated_storage" {
   description = "Postgres storage in GiB."
   type        = number
   default     = 20
+}
+
+variable "db_max_allocated_storage" {
+  description = "The size in GiB that RDS storage autoscaling may grow the database to. RDS adds storage when free space stays under 10% for five minutes, with no downtime. Null turns autoscaling off."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.db_max_allocated_storage == null || try(var.db_max_allocated_storage > var.db_allocated_storage, false)
+    error_message = "db_max_allocated_storage must be larger than db_allocated_storage."
+  }
 }
 
 variable "db_engine_version" {
@@ -165,6 +197,63 @@ variable "db_deletion_protection" {
   default     = true
 }
 
+variable "db_statement_timeout_seconds" {
+  description = "Seconds after which Postgres cancels a statement on the API's connection pool. Migrations, the workflow engine's own pool and the work the API exempts are not limited. Null sets no limit."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.db_statement_timeout_seconds == null || try(var.db_statement_timeout_seconds >= 1 && var.db_statement_timeout_seconds <= 3600 && floor(var.db_statement_timeout_seconds) == var.db_statement_timeout_seconds, false)
+    error_message = "db_statement_timeout_seconds must be a whole number from 1 to 3600, or null."
+  }
+}
+
+variable "db_idle_in_transaction_timeout_seconds" {
+  description = "Seconds after which Postgres ends a session of the API's connection pool that sits idle inside a transaction, which frees the locks it held. Null sets no limit."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.db_idle_in_transaction_timeout_seconds == null || try(var.db_idle_in_transaction_timeout_seconds >= 1 && var.db_idle_in_transaction_timeout_seconds <= 3600 && floor(var.db_idle_in_transaction_timeout_seconds) == var.db_idle_in_transaction_timeout_seconds, false)
+    error_message = "db_idle_in_transaction_timeout_seconds must be a whole number from 1 to 3600, or null."
+  }
+}
+
+# ── API ──────────────────────────────────────────────────────────────────────
+
+variable "api_replicas" {
+  description = "API pods. Null keeps the chart's 2. Each pod opens up to `api_db_pool_size` connections and 20 more for the workflow engine, and a rolling update runs one extra pod, so check the total against the database's `max_connections` before raising either."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.api_replicas == null || try(var.api_replicas >= 1 && floor(var.api_replicas) == var.api_replicas, false)
+    error_message = "api_replicas must be a whole number of at least 1, or null."
+  }
+}
+
+variable "api_cpu_request" {
+  description = "CPU each API pod requests, as a Kubernetes quantity such as `250m`. Null keeps the chart's `100m`."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.api_cpu_request == null || can(regex("^([0-9]+m|[0-9]+(\\.[0-9]+)?)$", var.api_cpu_request))
+    error_message = "api_cpu_request must be a Kubernetes CPU quantity such as \"250m\" or \"1\"."
+  }
+}
+
+variable "api_db_pool_size" {
+  description = "The most database connections each API pod's pool opens. Null keeps the chart's 10, which fits the default `db.t4g.micro`. Raise it only on a database whose `max_connections` has room for every pod, as `api_replicas` describes."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.api_db_pool_size == null || try(var.api_db_pool_size >= 2 && var.api_db_pool_size <= 200 && floor(var.api_db_pool_size) == var.api_db_pool_size, false)
+    error_message = "api_db_pool_size must be a whole number from 2 to 200, or null."
+  }
+}
+
 # ── Images and chart ─────────────────────────────────────────────────────────
 
 variable "image_registry" {
@@ -185,6 +274,9 @@ variable "image_names" {
     web              = optional(string, "web")
     agent            = optional(string, "agent")
     security_gateway = optional(string, "security-gateway")
+
+    vm_session_launcher = optional(string, "vm-session-launcher")
+    vm_session_base     = optional(string, "vm-session-base")
   })
   default = {}
 }
@@ -196,7 +288,7 @@ variable "image_tag" {
 }
 
 variable "license" {
-  description = "The deployment's Chorus license. Set it to pull the platform images through the Chorus registry gateway: the module writes the pair to Secrets Manager, the chart has External Secrets render the pull Secret in the `service` and `agents` namespaces, and one apply is enough. null pulls anonymously, which is what public Docker Hub repositories and ECR need. The license passes through the Terraform state file, so keep the state bucket encrypted and its readers limited, or use `image_pull_secret_name` and deliver the Secret yourself."
+  description = "The deployment's Chorus license. Set it to pull the platform images through the Chorus registry gateway: the module writes the pair to Secrets Manager, the chart has External Secrets render the pull Secret in the `service`, `agents` and `previews` namespaces, and one apply is enough. null pulls anonymously, which is what public Docker Hub repositories and ECR need. The license passes through the Terraform state file, so keep the state bucket encrypted and its readers limited, or use `image_pull_secret_name` and deliver the Secret yourself."
   type = object({
     deployment_id = string
     key           = string
@@ -235,7 +327,7 @@ variable "license_from_api" {
 }
 
 variable "image_pull_secret_name" {
-  description = "Name of a kubernetes.io/dockerconfigjson Secret, already present in the `service` and `agents` namespaces, that the kubelet authenticates image pulls with. Use it when something outside Terraform delivers the pull credential. Empty, with `license` set, has the chart create and own the Secret instead."
+  description = "Name of a kubernetes.io/dockerconfigjson Secret, already present in the `service`, `agents` and `previews` namespaces, that the kubelet authenticates image pulls with. Use it when something outside Terraform delivers the pull credential. Empty, with `license` set, has the chart create and own the Secret instead."
   type        = string
   default     = ""
 }
@@ -306,13 +398,30 @@ variable "agent_checkpoint_expiration_days" {
 }
 
 variable "agent_node_idle_timeout" {
-  description = "How long an empty node on the agents NodePool stays up before Karpenter removes it, as a Karpenter duration (`consolidateAfter`). The warm pool's placeholders keep a node from being empty while a run started in the last hour, so this covers only the tail after they go."
+  description = "How long an empty session node stays up before Karpenter removes it, as a Karpenter duration (`consolidateAfter`). The warm pool's placeholders keep a node from being empty while a run started in the last hour, so this covers only the tail after they go."
   type        = string
-  default     = "30s"
+  default     = "5m"
 
   validation {
     condition     = can(regex("^[0-9]+(ns|us|µs|ms|s|m|h)$", var.agent_node_idle_timeout))
     error_message = "agent_node_idle_timeout must be a Karpenter duration such as \"30s\" or \"1h\"."
+  }
+}
+
+variable "agent_node_cpu_limit" {
+  description = "The most vCPUs the session nodes may have together, which caps their cost. A session that needs more waits. Null sets no limit."
+  type        = number
+  default     = null
+}
+
+variable "agent_warm_pool_size" {
+  description = "The warm pool's ceiling: session pods plus spare nodes kept warm never exceed it. It does not limit sessions. A start beyond it only gets no spare node. Null keeps the chart's 3."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.agent_warm_pool_size == null || try(var.agent_warm_pool_size >= 1 && floor(var.agent_warm_pool_size) == var.agent_warm_pool_size, false)
+    error_message = "agent_warm_pool_size must be a whole number of at least 1, or null."
   }
 }
 
@@ -366,27 +475,34 @@ variable "telemetry" {
   }
 }
 
+variable "telemetry_cloudwatch_jobs" {
+  description = "More CloudWatch metrics for the telemetry gateway to read and export beside the database's, as static jobs of its CloudWatch exporter. Each names one metric namespace, the exact dimensions of one series and the metrics to read. Ignored when telemetry is disabled."
+  type = list(object({
+    name       = string
+    namespace  = string
+    regions    = list(string)
+    dimensions = list(object({ name = string, value = string }))
+    metrics = list(object({
+      name       = string
+      statistics = list(string)
+      period     = number
+      length     = number
+      nilToZero  = optional(bool, false)
+    }))
+  }))
+  default  = []
+  nullable = false
+}
+
 # ── Security gateway ─────────────────────────────────────────────────────────
 
 variable "security_gateway" {
-  description = "The security gateway that agent sessions reach the internet through. `enabled` installs it with no traffic. `session_proxy` decides which projects' sessions use it: `off`, a comma-separated list of project slugs, or `all`. While it is not `off`, those sessions get the gateway as their proxy, no DNS, and a NetworkPolicy that allows only the gateway, the API and the telemetry collector, so the cluster must enforce NetworkPolicy. `platform_hosts` adds hosts that sessions in a Blocklist or Allowed hosts only project may always reach on ports 80 and 443, beside the model API, the checkpoint storage and the identity endpoints this module adds."
+  description = "The security gateway each agent session reaches the internet through. `platform_hosts` adds hosts that sessions in a Blocklist or Allowed hosts only project may always reach on ports 80 and 443, beside the model API, the checkpoint storage and the identity endpoints this module adds."
   type = object({
-    enabled        = optional(bool, false)
-    session_proxy  = optional(string, "off")
     platform_hosts = optional(list(string), [])
   })
   default  = {}
   nullable = false
-
-  validation {
-    condition     = can(regex("^(off|all|[a-z0-9][a-z0-9-]*(,[a-z0-9][a-z0-9-]*)*)$", var.security_gateway.session_proxy))
-    error_message = "security_gateway.session_proxy must be \"off\", \"all\", or project slugs separated by commas with no spaces."
-  }
-
-  validation {
-    condition     = var.security_gateway.enabled || var.security_gateway.session_proxy == "off"
-    error_message = "security_gateway.session_proxy needs security_gateway.enabled = true."
-  }
 }
 
 # ── Misc ─────────────────────────────────────────────────────────────────────
@@ -429,8 +545,8 @@ variable "existing_encryption_secret_name" {
   type        = string
   default     = ""
 }
-variable "manage_agent_node_pool" {
-  description = "Create the agents NodePool with Helm. False retains a deployment's existing Terraform-managed NodePool."
+variable "manage_session_infrastructure" {
+  description = "Create the session VM nodes and the security gateway. False only for a deployment whose own Terraform creates both, and whose `chart_values` name the gateway."
   type        = bool
   default     = true
 }
@@ -455,10 +571,4 @@ variable "network_tags" {
   description = "Additional tags for the network and cluster, preserving adopted deployment metadata."
   type        = map(string)
   default     = {}
-}
-
-variable "network_policy_enforcement" {
-  description = "Start the EKS Auto Mode Network Policy Controller so the cluster enforces Kubernetes NetworkPolicy. Pods that no policy selects keep all traffic. The egress gateway needs this to stop sessions from going around it."
-  type        = bool
-  default     = false
 }

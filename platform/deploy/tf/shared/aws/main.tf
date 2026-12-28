@@ -162,9 +162,10 @@ resource "aws_db_instance" "platform" {
   engine_version = var.db_engine_version
   instance_class = var.db_instance_class
 
-  allocated_storage = var.db_allocated_storage
-  storage_type      = "gp3"
-  storage_encrypted = true
+  allocated_storage     = var.db_allocated_storage
+  max_allocated_storage = var.db_max_allocated_storage
+  storage_type          = "gp3"
+  storage_encrypted     = true
 
   db_name           = "platform"
   username          = "roko"
@@ -376,15 +377,26 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "checkpoints" {
 resource "aws_s3_bucket_lifecycle_configuration" "checkpoints" {
   bucket = aws_s3_bucket.checkpoints.id
 
+  # Not the disks of Live Previews, under `previews/`: they are read for as
+  # long as members open them, and roko-api deletes each one itself.
   rule {
     id     = "expire"
     status = "Enabled"
 
-    filter {}
+    filter {
+      prefix = "${var.agent_checkpoint_prefix}/"
+    }
 
     expiration {
       days = var.agent_checkpoint_expiration_days
     }
+  }
+
+  rule {
+    id     = "abort-uploads"
+    status = "Enabled"
+
+    filter {}
 
     abort_incomplete_multipart_upload {
       days_after_initiation = 1
@@ -447,12 +459,15 @@ data "aws_iam_policy_document" "api_uploads" {
   }
 }
 
-# The API reads and deletes checkpoints; writing them is the pod's job, so
-# there is no PutObject here.
+# The API reads and deletes checkpoints and the disks of Live Previews; writing
+# them is the pod's job, so there is no PutObject here.
 data "aws_iam_policy_document" "api_checkpoints" {
   statement {
-    actions   = ["s3:GetObject", "s3:DeleteObject"]
-    resources = ["${aws_s3_bucket.checkpoints.arn}/${var.agent_checkpoint_prefix}/*"]
+    actions = ["s3:GetObject", "s3:DeleteObject"]
+    resources = [
+      "${aws_s3_bucket.checkpoints.arn}/${var.agent_checkpoint_prefix}/*",
+      "${aws_s3_bucket.checkpoints.arn}/previews/*",
+    ]
   }
 
   statement {
@@ -462,7 +477,7 @@ data "aws_iam_policy_document" "api_checkpoints" {
     condition {
       test     = "StringLike"
       variable = "s3:prefix"
-      values   = ["${var.agent_checkpoint_prefix}/*"]
+      values   = ["${var.agent_checkpoint_prefix}/*", "previews/*"]
     }
   }
 }
@@ -789,8 +804,9 @@ locals {
   trusted_proxy_hops = var.restrict_origin_to_cloudflare ? 2 : 1
 
   # The pull secret, in the shape every pod spec and the agent ServiceAccount
-  # take. One name covers both namespaces: the `service` copy serves the API and
-  # web pods, the `agents` copy the pre-pull DaemonSet and the session Jobs.
+  # take. One name covers every namespace: the `service` copy serves the API and
+  # web pods, the `agents` copy the pre-pull DaemonSet and the session Jobs, and
+  # the `previews` copy the Live Previews.
   # Empty renders no imagePullSecrets at all.
   #
   # With a license, the chart creates and owns the Secret under the name below;
@@ -839,10 +855,20 @@ locals {
       }
       trustedProxyHops = local.trusted_proxy_hops
 
-      db = {
-        host      = aws_db_instance.platform.address
-        secretArn = aws_secretsmanager_secret.db_master.arn
-      }
+      # The address is read from the instance, so an apply changes the
+      # database before it rolls the pods. With db_apply_immediately the pods
+      # get a larger pool only after the larger instance is up.
+      db = merge(
+        {
+          host      = aws_db_instance.platform.address
+          secretArn = aws_secretsmanager_secret.db_master.arn
+        },
+        { for key, value in {
+          poolSize                        = var.api_db_pool_size
+          statementTimeoutSeconds         = var.db_statement_timeout_seconds
+          idleInTransactionTimeoutSeconds = var.db_idle_in_transaction_timeout_seconds
+        } : key => value if value != null },
+      )
 
       artifacts = { bucket = aws_s3_bucket.uploads.bucket }
 
@@ -863,8 +889,8 @@ locals {
           checkpointBucket = aws_s3_bucket.checkpoints.bucket
           imagePullSecrets = local.image_pull_secrets
         },
-        # The dedicated agent NodePool and the warm pool (agent-warm-pool.tf).
-        local.agent_warm_pool_chart_values,
+        local.session_vm_chart_values,
+        var.agent_warm_pool_size == null ? {} : { maxConcurrency = var.agent_warm_pool_size },
       )
     }
 
@@ -896,6 +922,11 @@ locals {
       sslPolicy = "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"
 
       ingressAnnotations = local.origin_annotations
+
+      previews = {
+        domain         = var.preview_domain
+        certificateArn = var.preview_domain == "" ? "" : aws_acm_certificate_validation.previews[0].certificate_arn
+      }
     }
   }
 }
@@ -905,8 +936,15 @@ locals {
 # each chart's own default stays in place. The security gateway's keys are
 # absent in the same way while it is off (security-gateway.tf).
 locals {
+  # Absent while null, so the chart's own replicas and CPU request stay. Helm
+  # merges `resources` into the chart's, which keeps its memory values.
+  api_sizing_values = merge(
+    var.api_replicas == null ? {} : { replicas = var.api_replicas },
+    var.api_cpu_request == null ? {} : { resources = { requests = { cpu = var.api_cpu_request } } },
+  )
+
   platform_values = merge(local.base_platform_values, {
-    api = merge(local.base_platform_values.api, local.telemetry_chart_values, local.security_gateway_api_values)
+    api = merge(local.base_platform_values.api, local.api_sizing_values, local.telemetry_chart_values, local.security_gateway_api_values)
     web = merge(local.base_platform_values.web, local.telemetry_chart_values)
   }, local.security_gateway_chart_values)
 }
@@ -940,11 +978,12 @@ resource "helm_release" "platform" {
   # The chart templates a SecretStore and two ExternalSecrets, so the operator's
   # CRDs have to be registered before Helm applies them. That edge is not
   # expressible through a value, so it is written here. The same for KEDA's
-  # ScaledObject, and for the agents NodePool the agent Jobs select.
+  # ScaledObject, and for the nodes the session pods select.
   depends_on = [
     module.external_secrets,
     helm_release.keda,
-    helm_release.agent_node_pool,
+    module.session_vm,
+    kubernetes_namespace_v1.previews,
   ]
 }
 

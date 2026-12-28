@@ -1,0 +1,25 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ${name}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
+    resourceRules:
+      - apiGroups: ["${api_group}"]
+        apiVersions: ["*"]
+        operations: ["UPDATE", "DELETE"]
+        resources: ["${resource}", "${resource}/status"]
+        scope: "*"
+  # Only Karpenter's own requests are judged. Every other caller, EKS Auto
+  # Mode included, never reaches the rule below.
+  matchConditions:
+    - name: from-karpenter
+      expression: request.userInfo.username == "${username}"
+  validations:
+    - expression: ${jsonencode(allowed)}
+      message: ${jsonencode(message)}
+      reason: Forbidden

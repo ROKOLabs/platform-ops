@@ -40,13 +40,13 @@ variable "postgres_subnet_cidr" {
 }
 
 variable "kubernetes_version" {
-  description = "AKS Kubernetes version, 1.32 or later: each agent session runs in its own VM through AKS Pod Sandboxing, which node auto-provisioning runs from 1.32 (Chorus CR-987)."
+  description = "AKS Kubernetes version, 1.36 or later: a session pod mounts its VM's disk as an image volume, which session VMs were proven with on 1.36."
   type        = string
   default     = "1.36"
 
   validation {
-    condition     = tonumber(split(".", var.kubernetes_version)[1]) >= 32
-    error_message = "kubernetes_version must be 1.32 or later, the first version node auto-provisioning runs AKS Pod Sandboxing on."
+    condition     = tonumber(split(".", var.kubernetes_version)[1]) >= 36
+    error_message = "kubernetes_version must be 1.36 or later, the first version session VMs were proven on. Upgrade one minor version per apply."
   }
 }
 
@@ -138,6 +138,22 @@ variable "extra_origin_cidrs" {
   default     = []
 }
 
+variable "preview_domain" {
+  description = "A registered domain of its own that Live Previews are served below, for example `acme-previews.net`. Not a subdomain of the domain Chorus is on: the app refuses one. Setting it adds the ingress rule and, as `tls_mode` says for the main hostname, the certificate for `*.<domain>`. `preview_domain_record` names the DNS record to create. An operator then enters the domain in Settings, Deployment, General. Empty: the deployment has no domain for previews, so they stay off."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.preview_domain == "" || can(regex("^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]([a-z0-9-]*[a-z0-9])?$", var.preview_domain))
+    error_message = "preview_domain is a domain in lower case, such as acme-previews.net, without `*.` or https://."
+  }
+
+  validation {
+    condition     = var.preview_domain == "" || !(endswith(".${var.preview_domain}", ".${var.ingress_host}") || endswith(".${var.ingress_host}", ".${var.preview_domain}"))
+    error_message = "preview_domain must be a separate registered domain, neither above nor below ingress_host: previews run other people's code, and a browser would send them Chorus's cookies."
+  }
+}
+
 variable "ingress_nginx_chart_version" {
   description = "ingress-nginx chart version. The AKS path has no cloud load balancer controller of its own, so the module installs the controller the Ingress names."
   type        = string
@@ -175,6 +191,9 @@ variable "image_names" {
     web              = optional(string, "web")
     agent            = optional(string, "agent")
     security_gateway = optional(string, "security-gateway")
+
+    vm_session_launcher = optional(string, "vm-session-launcher")
+    vm_session_base     = optional(string, "vm-session-base")
   })
   default = {}
 }
@@ -186,7 +205,7 @@ variable "image_tag" {
 }
 
 variable "license" {
-  description = "The deployment's Chorus license. Set it to pull the platform images through the Chorus registry gateway: the module writes the pair to Key Vault, the chart has External Secrets render the pull Secret in the `service` and `agents` namespaces, and one apply is enough. null pulls anonymously. The license passes through the Terraform state file, so keep the state encrypted and its readers limited, or use `image_pull_secret_name` and deliver the Secret yourself."
+  description = "The deployment's Chorus license. Set it to pull the platform images through the Chorus registry gateway: the module writes the pair to Key Vault, the chart has External Secrets render the pull Secret in the `service`, `agents` and `previews` namespaces, and one apply is enough. null pulls anonymously. The license passes through the Terraform state file, so keep the state encrypted and its readers limited, or use `image_pull_secret_name` and deliver the Secret yourself."
   type = object({
     deployment_id = string
     key           = string
@@ -225,7 +244,7 @@ variable "license_from_api" {
 }
 
 variable "image_pull_secret_name" {
-  description = "Name of a kubernetes.io/dockerconfigjson Secret, already present in the `service` and `agents` namespaces, that the kubelet authenticates image pulls with. Use it when something outside Terraform delivers the pull credential. Empty, with `license` set, has the chart create and own the Secret instead."
+  description = "Name of a kubernetes.io/dockerconfigjson Secret, already present in the `service`, `agents` and `previews` namespaces, that the kubelet authenticates image pulls with. Use it when something outside Terraform delivers the pull credential. Empty, with `license` set, has the chart create and own the Secret instead."
   type        = string
   default     = ""
 }
@@ -259,6 +278,17 @@ variable "checkpoints_container_name" {
   description = "Private Blob container for agent checkpoint archives."
   type        = string
   default     = "agent-checkpoints"
+}
+
+variable "agent_checkpoint_expiration_days" {
+  description = "Days after its last write at which a session checkpoint is deleted. Null keeps every one. A session VM's launcher writes the chunks it still needs again every 14 days, so set at least 30. An idle session can then resume for that many days less 14, and afterwards starts on an empty disk."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.agent_checkpoint_expiration_days == null ? true : var.agent_checkpoint_expiration_days >= 30
+    error_message = "agent_checkpoint_expiration_days must be null or at least 30."
+  }
 }
 
 variable "artifact_cors_origins" {
@@ -318,24 +348,12 @@ variable "telemetry" {
 # ── Security gateway ─────────────────────────────────────────────────────────
 
 variable "security_gateway" {
-  description = "The security gateway that agent sessions reach the internet through. `enabled` installs it with no traffic. `session_proxy` decides which projects' sessions use it: `off`, a comma-separated list of project slugs, or `all`. While it is not `off`, those sessions get the gateway as their proxy, no DNS, and a NetworkPolicy that allows only the gateway, the API and the telemetry collector, so the cluster must enforce NetworkPolicy. `platform_hosts` adds hosts that sessions in a Blocklist or Allowed hosts only project may always reach on ports 80 and 443, beside the model API, the checkpoint storage and the identity endpoints this module adds."
+  description = "The security gateway each agent session reaches the internet through. `platform_hosts` adds hosts that sessions in a Blocklist or Allowed hosts only project may always reach on ports 80 and 443, beside the model API, the checkpoint storage and the identity endpoints this module adds."
   type = object({
-    enabled        = optional(bool, false)
-    session_proxy  = optional(string, "off")
     platform_hosts = optional(list(string), [])
   })
   default  = {}
   nullable = false
-
-  validation {
-    condition     = can(regex("^(off|all|[a-z0-9][a-z0-9-]*(,[a-z0-9][a-z0-9-]*)*)$", var.security_gateway.session_proxy))
-    error_message = "security_gateway.session_proxy must be \"off\", \"all\", or project slugs separated by commas with no spaces."
-  }
-
-  validation {
-    condition     = var.security_gateway.enabled || var.security_gateway.session_proxy == "off"
-    error_message = "security_gateway.session_proxy needs security_gateway.enabled = true."
-  }
 }
 
 # ── Misc ─────────────────────────────────────────────────────────────────────
@@ -382,9 +400,9 @@ variable "extra_secrets_officer_object_ids" {
 }
 
 variable "agent_node_idle_timeout" {
-  description = "How long an empty node on the agents NodePool stays up before node auto-provisioning removes it, as a Karpenter duration (`consolidateAfter`). NAP shape only."
+  description = "How long an empty session node stays up before node auto-provisioning removes it, as a Karpenter duration (`consolidateAfter`). NAP shape only."
   type        = string
-  default     = "30s"
+  default     = "10m"
 
   validation {
     condition     = can(regex("^[0-9]+(ns|us|µs|ms|s|m|h)$", var.agent_node_idle_timeout))
@@ -392,11 +410,12 @@ variable "agent_node_idle_timeout" {
   }
 }
 
-variable "agent_node_class_name" {
-  description = "The AKSNodeClass the agents NodePool provisions from. Node auto-provisioning creates `default`. `default` makes the module create and use the class `agents`, and any other name must be a class that sets `imageFamily: AzureLinux` and `workloadRuntime: KataVmIsolation`. NAP shape only."
-  type        = string
-  default     = "default"
+variable "agent_node_cpu_limit" {
+  description = "The most vCPUs the session nodes may have together, which caps their cost. A session that needs more waits. Null sets no limit. NAP shape only."
+  type        = number
+  default     = null
 }
+
 
 variable "external_secrets_chart_version" {
   description = "external-secrets chart version installed into the cluster."
